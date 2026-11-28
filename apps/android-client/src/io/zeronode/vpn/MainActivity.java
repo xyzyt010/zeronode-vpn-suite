@@ -145,11 +145,9 @@ public final class MainActivity extends Activity {
     private final AtomicInteger ipTypeGen = new AtomicInteger(0);
     private final AtomicInteger ipV6TypeGen = new AtomicInteger(0);
     private final AtomicInteger torIpTypeGen = new AtomicInteger(0);
-    private View torCircuitEntryDot;
-    private View torCircuitMiddleDot;
-    private View torCircuitExitDot;
-    private TextView torCircuitExitIp;
-    private TextView torCircuitStatus;
+    private int lastTorBootPct = -1;
+    private TorLayersView torLayersOverlay;
+    private boolean torLayersFaded;
     private View settingsPage;
     private View guidePage;
     private View onboardingPage;
@@ -1042,6 +1040,21 @@ public final class MainActivity extends Activity {
         lockLp.topMargin = statusBarInsetPx() + dp(8);
         wrap.addView(lockStrip, lockLp);
 
+        // Tor layers on the top of the map (below the lock/timer): Entry →
+        // Middle → Exit with purple fill. Visible only while Tor is building
+        // its circuit; fades away once connected.
+        torLayersOverlay = new TorLayersView(this);
+        torLayersOverlay.setVisibility(View.GONE);
+        torLayersOverlay.setAlpha(1f);
+        FrameLayout.LayoutParams layersLp = new FrameLayout.LayoutParams(
+            dp(232), dp(56),
+            Gravity.TOP | Gravity.CENTER_HORIZONTAL
+        );
+        layersLp.topMargin = statusBarInsetPx() + dp(68);
+        layersLp.leftMargin = dp(12);
+        layersLp.rightMargin = dp(12);
+        wrap.addView(torLayersOverlay, layersLp);
+
         // The exit address and flag live on the globe pin and in the IP
         // details section below — no translucent overlay bar duplicating them.
         torExitNote = new TextView(this);
@@ -1377,7 +1390,7 @@ public final class MainActivity extends Activity {
             animateTypewriter(deviceV6View, v6ok ? v6 : "", ipV6TypeGen);
         }
         renderDeviceDetailRows();
-        updateTorCircuit();
+        updateTorLayers();
     }
 
     /**
@@ -1766,11 +1779,6 @@ public final class MainActivity extends Activity {
             return dp(232);
         } finally {
             protocolBody = orig;
-            torCircuitEntryDot = null;
-            torCircuitMiddleDot = null;
-            torCircuitExitDot = null;
-            torCircuitExitIp = null;
-            torCircuitStatus = null;
             primaryConnectBtn = null;
         }
     }
@@ -1801,11 +1809,6 @@ public final class MainActivity extends Activity {
             tab.setBackground(bg);
         }
         protocolBody.removeAllViews();
-        torCircuitEntryDot = null;
-        torCircuitMiddleDot = null;
-        torCircuitExitDot = null;
-        torCircuitExitIp = null;
-        torCircuitStatus = null;
         profileInput = null;
         switch (idx) {
             case 0: fillWireGuardBody(); break;
@@ -1845,7 +1848,7 @@ public final class MainActivity extends Activity {
         updatePrimaryButton();
         if (progressBar != null) progressBar.setAccent(idx == 2);
         updateConnectionPill(activePhase, null);
-        updateTorCircuit();
+        updateTorLayers();
         refitGlobeAfterLayout();
     }
 
@@ -2726,7 +2729,6 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams hintLp = mw();
         hintLp.topMargin = dp(6);
         protocolBody.addView(torHint, hintLp);
-        protocolBody.addView(buildTorCircuitRow(), mw());
         addTorCountryDropdown();
 
         LinearLayout bridgeRow = new LinearLayout(this);
@@ -2775,132 +2777,55 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Tor onion visual: Entry → Middle → Exit with connectors. Per-hop IPs
-     * are hidden by Tor's design — only the exit IP is shown (typed). The
-     * SOCKS interface does not expose live circuit IPs; that requires Tor
-     * ControlPort (GETINFO circuit-status), which is not enabled in this
-     * build. Fill order follows bootstrap progress so the graphic animates
-     * as the circuit builds.
+     * Tor layers overlay on the top of the map (below the lock): Entry →
+     * Middle → Exit with a purple fill that follows real bootstrap %. It
+     * fills smoothly while building and fades out once connected; hidden idle.
      */
-    private View buildTorCircuitRow() {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(12), dp(10), dp(12), dp(10));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
-        bg.setColor(0xFF14181E);
-        bg.setStroke(dp(1), 0x2AFFFFFF);
-        row.setBackground(bg);
-        LinearLayout.LayoutParams rlp = mw();
-        rlp.topMargin = dp(10);
-        row.setLayoutParams(rlp);
-
-        torCircuitEntryDot = torNodeDot(row, "Entry");
-        row.addView(torHConnector(), new LinearLayout.LayoutParams(0, dp(2), 1f));
-        torCircuitMiddleDot = torNodeDot(row, "Middle");
-        row.addView(torHConnector(), new LinearLayout.LayoutParams(0, dp(2), 1f));
-        // Exit node carries its IP below the label (typewritten).
-        LinearLayout exitCol = new LinearLayout(this);
-        exitCol.setOrientation(LinearLayout.VERTICAL);
-        exitCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        torCircuitExitDot = new View(this);
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(0xFF3A3F47);
-        torCircuitExitDot.setBackground(dotBg);
-        exitCol.addView(torCircuitExitDot, new LinearLayout.LayoutParams(dp(14), dp(14)));
-        TextView exitLabel = new TextView(this);
-        exitLabel.setText("Exit");
-        exitLabel.setTextColor(0xFF8A9098);
-        exitLabel.setTextSize(10);
-        exitLabel.setGravity(Gravity.CENTER_HORIZONTAL);
-        exitCol.addView(exitLabel, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        torCircuitExitIp = new TextView(this);
-        torCircuitExitIp.setText("—");
-        torCircuitExitIp.setTextColor(0xFFE8EAED);
-        torCircuitExitIp.setTextSize(11);
-        torCircuitExitIp.setTypeface(Typeface.MONOSPACE);
-        torCircuitExitIp.setSingleLine(true);
-        torCircuitExitIp.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        torCircuitExitIp.setGravity(Gravity.CENTER_HORIZONTAL);
-        exitCol.addView(torCircuitExitIp, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        row.addView(exitCol, new LinearLayout.LayoutParams(dp(84),
-            ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        LinearLayout col = new LinearLayout(this);
-        col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(row, rlp);
-        torCircuitStatus = new TextView(this);
-        torCircuitStatus.setText("Tor idle");
-        torCircuitStatus.setTextColor(0xFF8A9098);
-        torCircuitStatus.setTextSize(11);
-        torCircuitStatus.setGravity(Gravity.CENTER_HORIZONTAL);
-        torCircuitStatus.setPadding(0, dp(4), 0, 0);
-        col.addView(torCircuitStatus, mw());
-        return col;
-    }
-
-    private View torNodeDot(LinearLayout row, String label) {
-        LinearLayout ncol = new LinearLayout(this);
-        ncol.setOrientation(LinearLayout.VERTICAL);
-        ncol.setGravity(Gravity.CENTER_HORIZONTAL);
-        View dot = new View(this);
-        GradientDrawable dotBg = new GradientDrawable();
-        dotBg.setShape(GradientDrawable.OVAL);
-        dotBg.setColor(0xFF3A3F47);
-        dot.setBackground(dotBg);
-        ncol.addView(dot, new LinearLayout.LayoutParams(dp(14), dp(14)));
-        TextView l = new TextView(this);
-        l.setText(label);
-        l.setTextColor(0xFF8A9098);
-        l.setTextSize(10);
-        l.setGravity(Gravity.CENTER_HORIZONTAL);
-        ncol.addView(l, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        row.addView(ncol, new LinearLayout.LayoutParams(dp(56),
-            ViewGroup.LayoutParams.WRAP_CONTENT));
-        return dot;
-    }
-
-    private View torHConnector() {
-        View v = new View(this);
-        v.setBackgroundColor(0xFF3A3F47);
-        v.setMinimumHeight(dp(2));
-        return v;
-    }
-
-    private void updateTorCircuit() {
-        if (torCircuitEntryDot == null) return;
-        boolean up = vpnActive || torSocksUp;
-        boolean connectingTor = connecting && protocolIndex == 2;
-        float p = targetProgress;
-        if (up) p = 1f;
-        int lit = MUTED_PURPLE;
-        int dark = 0xFF3A3F47;
-        // Entry lights first (bootstrap), then middle, then exit — matching
-        // onion build. Exit IP is the only known address (typed).
-        setDot(torCircuitEntryDot, (connectingTor || up) ? lit : dark);
-        setDot(torCircuitMiddleDot, (connectingTor ? p >= 0.35f : up) ? lit : dark);
-        setDot(torCircuitExitDot, (connectingTor ? p >= 0.65f : up) ? lit : dark);
-        String status;
-        if (up && vpnActive) status = "Connected via Tor";
-        else if (up && torSocksUp) status = "SOCKS ready — building circuit";
-        else if (connectingTor) status = "Building circuit…";
-        else status = "Tor idle";
-        if (torCircuitStatus != null) torCircuitStatus.setText(status);
-        String exitIp = publicIp != null && publicIp.length() > 0 ? publicIp : "—";
-        if (torCircuitExitIp != null) {
-            animateTypewriter(torCircuitExitIp, exitIp, torIpTypeGen);
+    private void updateTorLayers() {
+        if (torLayersOverlay == null) return;
+        boolean isTor = isTorSession();
+        boolean connectingTor = connecting && isTor;
+        boolean show = isTor && (connectingTor || (torSocksUp && !vpnActive));
+        if (!show) {
+            if (torLayersOverlay.getVisibility() == View.VISIBLE) {
+                // Disappear after fulfilled: hold a brief 100% fill, then fade.
+                // Idle hides instantly (no fade needed).
+                if (vpnActive) {
+                    final View overlay = torLayersOverlay;
+                    overlay.animate().alpha(0f).setDuration(550)
+                        .setInterpolator(new AccelerateDecelerateInterpolator())
+                        .withEndAction(new Runnable() {
+                            @Override public void run() {
+                                overlay.setVisibility(View.GONE);
+                                overlay.setAlpha(1f);
+                            }
+                        }).start();
+                } else {
+                    torLayersOverlay.animate().cancel();
+                    torLayersOverlay.setVisibility(View.GONE);
+                }
+            }
+            torLayersFaded = false;
+            return;
         }
-    }
-
-    private static void setDot(View dot, int color) {
-        if (dot == null) return;
-        Drawable d = dot.getBackground();
-        if (d instanceof GradientDrawable) ((GradientDrawable) d).setColor(color);
+        if (torLayersOverlay.getVisibility() != View.VISIBLE) {
+            torLayersOverlay.animate().cancel();
+            torLayersOverlay.setVisibility(View.VISIBLE);
+            torLayersOverlay.setAlpha(0.85f);
+            torLayersOverlay.animate().alpha(1f).setDuration(220).start();
+        }
+        float p;
+        if (lastTorBootPct >= 0 && lastTorBootPct < 100) {
+            p = lastTorBootPct / 100f;
+            // Bootstrap 0-99 fills the line smoothly from a small start.
+            p = 0.08f + (0.92f * p);
+        } else if (lastTorBootPct >= 100) {
+            p = 1f;
+        } else {
+            p = targetProgress;
+        }
+        String ip = publicIp != null && publicIp.length() > 0 ? publicIp : "";
+        torLayersOverlay.setProgress(p, ip);
     }
 
     private void addTorCountryDropdown() {
@@ -3878,16 +3803,37 @@ public final class MainActivity extends Activity {
                     torSocksUp = true;
                     torSocksPort = port;
                     postProgress("tor", 0.55f, "SOCKS ready :" + port + " · building circuits");
-                    // Wait for bootstrap progress without resetting UI fraction
-                    for (int i = 0; i < 20; i++) {
+                    // Wait for real bootstrap (Bootstrapped 100% in tor log).
+                    // SOCKS alone is not ready — circuits still need consensus.
+                    boolean bootstrapped = false;
+                    for (int i = 0; i < 120; i++) {
                         String boot = NativeBridge.torBootstrap();
+                        int pct = parseBootPct(boot);
+                        if (pct >= 0) lastTorBootPct = pct;
                         if (boot != null && boot.startsWith("OK")) {
                             postProgress("tor", 0.68f, "circuits ready");
+                            bootstrapped = true;
                             break;
                         }
-                        postProgress("tor", 0.55f + (i * 0.006f),
-                            boot != null ? boot : "bootstrapping…");
-                        Thread.sleep(500);
+                        if (boot != null && boot.startsWith("STOPPED")) break;
+                        float frac = 0.55f + (pct >= 0 ? (pct / 100f) * 0.13f : 0f);
+                        postProgress("tor", frac,
+                            pct >= 0 ? ("bootstrapping " + pct + "%") : "bootstrapping…");
+                        try { Thread.sleep(500); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                    }
+                    if (!bootstrapped) {
+                        final String stale = NativeBridge.torBootstrap();
+                        handler.post(new Runnable() {
+                            @Override public void run() {
+                                connecting = false;
+                                activePhase = "error";
+                                updateConnectionPill("error", null);
+                                setProgressUi("tor", 0f, "Tor bootstrap timed out");
+                                setNotice("Tor took too long to bootstrap (" + (stale != null ? stale : "") + "). Check network, then retry.");
+                                updatePrimaryButton();
+                            }
+                        });
+                        return;
                     }
                     postProgress("tor", 0.72f, "attaching system tunnel");
                     handler.post(new Runnable() {
@@ -3921,6 +3867,19 @@ public final class MainActivity extends Activity {
                 setProgressUi(stage, frac, detail);
             }
         });
+    }
+
+    static int parseBootPct(String boot) {
+        if (boot == null) return -1;
+        if (boot.startsWith("OK")) return 100;
+        int idx = boot.indexOf("pct=");
+        if (idx < 0) return -1;
+        int start = idx + 4;
+        int end = start;
+        while (end < boot.length() && Character.isDigit(boot.charAt(end))) end++;
+        if (end == start) return -1;
+        try { return Integer.parseInt(boot.substring(start, end)); }
+        catch (NumberFormatException e) { return -1; }
     }
 
     private void disconnectAll() {
@@ -5829,6 +5788,7 @@ public final class MainActivity extends Activity {
                         }
                         if (tor != null && tor.startsWith("OK")) {
                             torSocksUp = true;
+                            lastTorBootPct = 100;
                             int idx = tor.lastIndexOf(':');
                             if (idx > 0) {
                                 try {
@@ -5837,14 +5797,22 @@ public final class MainActivity extends Activity {
                                 } catch (Exception ignored) {
                                 }
                             }
+                        } else if (tor != null && tor.startsWith("BOOTSTRAPPING")) {
+                            int pct = parseBootPct(tor);
+                            if (pct >= 0) lastTorBootPct = pct;
+                            if (torSocksUp && lastTorBootPct >= 0) {
+                                torSocksPort = torSocksPort;
+                            }
                         } else if (tor != null && tor.startsWith("STOPPED") && !connecting) {
                             // Only clear if we are not mid Tor start
                             if (torSocksUp && !vpnActive) {
                                 torSocksUp = false;
                                 torSocksPort = 0;
+                                lastTorBootPct = -1;
                             }
                         }
                         updatePrimaryButton();
+                        updateTorLayers();
                     }
                 });
             }
@@ -5932,7 +5900,7 @@ public final class MainActivity extends Activity {
             progressPercent.setText(String.format(Locale.US, "%d%%",
                 Math.round(displayProgress * 100f)));
         }
-        updateTorCircuit();
+        updateTorLayers();
         if (displayProgress >= 0.995f
             && (vpnActive || torSocksUp || "connected".equals(activePhase))) {
             armProgressHide();

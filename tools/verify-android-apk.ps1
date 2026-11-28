@@ -40,7 +40,7 @@ $manifest = & (Join-Path $buildTools.FullName "aapt.exe") dump xmltree $ApkPath 
 if ($LASTEXITCODE -ne 0) { throw "aapt manifest dump failed" }
 
 foreach ($pattern in @(
-    "package: name='io.zeronode.vpn' versionCode='428' versionName='0.4.28'",
+    "package: name='io.zeronode.vpn' versionCode='429' versionName='0.4.29'",
     "sdkVersion:'29'",
     "targetSdkVersion:'34'"
 )) {
@@ -131,7 +131,8 @@ try {
         "assets/tor/data/geoip",
         "assets/tor/data/torrc-defaults",
         "assets/tor/pluggable_transports/pt_config.json",
-        "assets/globe/2k_earth_nightmap.jpg",
+        "assets/globe/borders.bin",
+        "assets/globe/country_centroids.json",
         "res/drawable/ic_alias_weather_adaptive.xml",
         "res/drawable/ic_alias_weather_background.xml",
         "res/drawable/ic_alias_weather_foreground.xml",
@@ -142,9 +143,8 @@ try {
     )
     if ($MapVariant -eq "3d") {
         $requiredApkEntries = $baseEntries + @(
-            "assets/globe/2k_earth_clouds.jpg",
-            "assets/globe/borders.bin",
-            "assets/globe/country_centroids.json"
+            "assets/globe/2k_earth_nightmap.jpg",
+            "assets/globe/2k_earth_clouds.jpg"
         )
     } else {
         $requiredApkEntries = $baseEntries
@@ -157,10 +157,10 @@ try {
         }
     }
     if ($MapVariant -eq "2d") {
-        foreach ($mustNot in @("assets/globe/borders.bin", "assets/globe/country_centroids.json", "assets/globe/2k_earth_clouds.jpg")) {
+        foreach ($mustNot in @("assets/globe/2k_earth_nightmap.jpg", "assets/globe/2k_earth_clouds.jpg")) {
             $bad = @($archive.Entries | Where-Object { $_.FullName -ceq $mustNot })
             if ($bad.Count -ne 0) {
-                throw "2d APK must not contain 3D-only asset: $mustNot"
+                throw "2d APK must not contain JPG/clouds asset: $mustNot"
             }
         }
     }

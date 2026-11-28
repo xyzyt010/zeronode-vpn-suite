@@ -63,15 +63,16 @@ $assetsDir = Join-Path $appRoot "assets"
 $lyrebird = Join-Path $assetsDir "tor\pluggable_transports\lyrebird"
 $keystore = Join-Path $root "target\android-signing\zeronode-dev-release.keystore"
 # Map variant controls which globe assets ship. 2d is the light flat map:
-# only the nightmap (used for the 2D bitmap) ships — borders/centroids/clouds
-# (3D data, ~1.8 MB) stay out. 3d keeps the current globe as-is.
+# vector land/ocean + country borders ship (borders/centroids); the nightmap
+# JPG and clouds stay out. 3d keeps the current globe as-is.
 $is2d = ($MapVariant -eq "2d")
 if ($is2d) {
     $requiredEntries = @(
         "assets/tor/data/geoip",
         "assets/tor/data/torrc-defaults",
         "assets/tor/pluggable_transports/pt_config.json",
-        "assets/globe/2k_earth_nightmap.jpg",
+        "assets/globe/borders.bin",
+        "assets/globe/country_centroids.json",
         "res/drawable/ic_alias_weather_adaptive.xml",
         "res/drawable/ic_alias_weather_background.xml",
         "res/drawable/ic_alias_weather_foreground.xml",
@@ -326,8 +327,8 @@ try {
                 Write-Host "  - skip diet asset $entry (IPv4-only Tor / borders.bin primary)"
                 return
             }
-            if ($is2d -and ($entry -eq "assets/globe/borders.bin" -or $entry -eq "assets/globe/country_centroids.json" -or $entry -eq "assets/globe/2k_earth_clouds.jpg")) {
-                Write-Host "  - skip 3D-only asset $entry (2d map variant)"
+            if ($is2d -and ($entry -eq "assets/globe/2k_earth_nightmap.jpg" -or $entry -eq "assets/globe/2k_earth_clouds.jpg")) {
+                Write-Host "  - skip JPG/clouds asset $entry (2d vector map variant)"
                 return
             }
             Add-ZipEntry -Zip $zip -SourcePath $_.FullName -EntryName $entry
@@ -417,9 +418,9 @@ try {
         Write-Host "  [OK] $want"
     }
     if ($is2d) {
-        foreach ($mustNot in @("assets/globe/borders.bin", "assets/globe/country_centroids.json", "assets/globe/2k_earth_clouds.jpg")) {
+        foreach ($mustNot in @("assets/globe/2k_earth_nightmap.jpg", "assets/globe/2k_earth_clouds.jpg")) {
             if ($names -contains $mustNot) {
-                throw "2d APK must not contain 3D-only asset: $mustNot"
+                throw "2d APK must not contain JPG/clouds asset: $mustNot"
             }
             Write-Host "  [OK] absent (2d) $mustNot"
         }

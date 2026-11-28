@@ -41,6 +41,12 @@ import java.util.Map;
  */
 public final class GlobeView extends View {
     public static volatile boolean FORCE_2D;
+    /** 2D (light) map: equirectangular, land light grey, ocean dark, borders light. */
+    static final int MAP_OCEAN = 0xFF0D1219;
+    static final int MAP_LAND = 0xFFAEB5BE;
+    static final int MAP_BORDER = 0xFFE8EAED;
+    static final int MAP_GRID = 0xFF1C2532;
+    static final int MAP_EQ = 0xFF2A3545;
     private static final int BODY = 0xFF121416;
     private static final int BORDER = 0x8CD8DDE3; // green * ~0.55
     private static final int RIM = 0x40FFFFFF;
@@ -75,6 +81,24 @@ public final class GlobeView extends View {
     private float rotY;
     private float rotX;
     private float zoom = 1f;
+
+    private float mapCenterLon = 20f;
+    private float mapCenterLat = 20f;
+    private float mapVelLon;
+    private float mapVelLat;
+    private float[][] latLonRings;
+    private boolean latLonReady;
+    private final Paint oceanPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint landPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint eqPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint mapBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final android.graphics.Path mapPath = new android.graphics.Path();
+    private Bitmap mapCache;
+    private Canvas mapCacheCanvas;
+    private boolean mapCacheValid;
+    private float cacheMapLon = Float.NaN, cacheMapLat = Float.NaN, cacheMapZoom = Float.NaN;
+    private int mapCacheW, mapCacheH;
 
     private float velY;
     private float velX;
@@ -177,6 +201,26 @@ public final class GlobeView extends View {
         bodyPaint.setColor(BODY);
         bodyPaint.setStyle(Paint.Style.FILL);
 
+        oceanPaint.setColor(MAP_OCEAN);
+        oceanPaint.setStyle(Paint.Style.FILL);
+        landPaint.setColor(MAP_LAND);
+        landPaint.setStyle(Paint.Style.FILL);
+        landPaint.setAntiAlias(true);
+        gridPaint.setColor(MAP_GRID);
+        gridPaint.setStyle(Paint.Style.STROKE);
+        gridPaint.setStrokeWidth(1f);
+        gridPaint.setAntiAlias(true);
+        eqPaint.setColor(MAP_EQ);
+        eqPaint.setStyle(Paint.Style.STROKE);
+        eqPaint.setStrokeWidth(1.4f);
+        eqPaint.setAntiAlias(true);
+        mapBorderPaint.setColor(MAP_BORDER);
+        mapBorderPaint.setStyle(Paint.Style.STROKE);
+        mapBorderPaint.setStrokeWidth(1.2f);
+        mapBorderPaint.setStrokeCap(Paint.Cap.ROUND);
+        mapBorderPaint.setStrokeJoin(Paint.Join.ROUND);
+        mapBorderPaint.setAntiAlias(true);
+
         rimPaint.setStyle(Paint.Style.STROKE);
         rimPaint.setStrokeWidth(1.2f);
         rimPaint.setColor(RIM);
@@ -261,11 +305,10 @@ public final class GlobeView extends View {
 
         lastContext = context.getApplicationContext();
         if (FORCE_2D) {
-            // 2D variant: static equirectangular map only — no borders /
-            // centroids / 3D cache. MainActivity also calls
-            // setUse2dFallback(true) for this build.
+            // 2D (light) variant: proper equirectangular vector map (land
+            // light grey, ocean dark, light borders) with pan/zoom. It still
+            // needs borders/centroids, but skips the 3D sphere cache.
             use2dFallback = true;
-            return;
         }
         loadCentroidsAsync(context);
         loadBordersAsync(context);
@@ -347,6 +390,9 @@ public final class GlobeView extends View {
                             rings = finalRings;
                             bordersReady = true;
                             staticCacheValid = false;
+                            mapCacheValid = false;
+                            latLonRings = null;
+                            latLonReady = false;
                             invalidate();
                         }
                     });
@@ -614,6 +660,25 @@ public final class GlobeView extends View {
         pinLabel = label == null ? "" : label;
         if (flag != null) pinFlag = flag;
         if (ip != null) pinIp = ip;
+        if (use2dFallback) {
+            panStartY = mapCenterLon;
+            panStartX = mapCenterLat;
+            panStartZoom = zoom;
+            panTargetY = lon;
+            float dy = panTargetY - panStartY;
+            while (dy > 180f) panTargetY -= 360f;
+            while (dy < -180f) panTargetY += 360f;
+            panTargetX = clamp(lat, -80f, 80f);
+            panTargetZoom = clamp(focusZoom, MIN_ZOOM, MAX_ZOOM);
+            panStartMs = SystemClock.uptimeMillis();
+            panActive = true;
+            velX = 0;
+            velY = 0;
+            mapVelLon = 0;
+            mapVelLat = 0;
+            requestAnim();
+            return;
+        }
         float[] target = rotationsToCenter(lat, lon);
         panStartY = rotY;
         panStartX = rotX;
@@ -686,6 +751,7 @@ public final class GlobeView extends View {
 
     private void requestAnim() {
         staticCacheValid = false;
+        mapCacheValid = false;
         requestAnimContinue();
     }
 
@@ -707,20 +773,43 @@ public final class GlobeView extends View {
                 float ease = easeInOutCubic(t);
                 float zoomT = clamp((t - 0.06f) / 0.94f, 0f, 1f);
                 float zoomEase = easeInOutCubic(zoomT);
-                rotY = panStartY + (panTargetY - panStartY) * ease;
-                rotX = panStartX + (panTargetX - panStartX) * ease;
-                zoom = panStartZoom + (panTargetZoom - panStartZoom) * zoomEase;
-                rotX = clamp(rotX, -1.35f, 1.35f);
-                if (t >= 1f) {
-                    rotY = panTargetY;
-                    rotX = panTargetX;
-                    zoom = panTargetZoom;
-                    panActive = false;
-                    staticCacheValid = false;
+                if (use2dFallback) {
+                    mapCenterLon = panStartY + (panTargetY - panStartY) * ease;
+                    mapCenterLat = panStartX + (panTargetX - panStartX) * ease;
+                    zoom = panStartZoom + (panTargetZoom - panStartZoom) * zoomEase;
+                    mapCenterLat = clamp(mapCenterLat, -80f, 80f);
+                    if (t >= 1f) {
+                        mapCenterLon = panTargetY;
+                        mapCenterLat = panTargetX;
+                        zoom = panTargetZoom;
+                        panActive = false;
+                        mapCacheValid = false;
+                    }
+                } else {
+                    rotY = panStartY + (panTargetY - panStartY) * ease;
+                    rotX = panStartX + (panTargetX - panStartX) * ease;
+                    zoom = panStartZoom + (panTargetZoom - panStartZoom) * zoomEase;
+                    rotX = clamp(rotX, -1.35f, 1.35f);
+                    if (t >= 1f) {
+                        rotY = panTargetY;
+                        rotX = panTargetX;
+                        zoom = panTargetZoom;
+                        panActive = false;
+                        staticCacheValid = false;
+                    }
                 }
                 cameraMoving = true;
             } else if (!dragging && !scaling) {
-                if (Math.abs(velY) > 0.015f || Math.abs(velX) > 0.015f) {
+                if (use2dFallback) {
+                    float decay = (float) Math.exp(-5.5 * dt);
+                    if (Math.abs(mapVelLon) > 0.5f || Math.abs(mapVelLat) > 0.5f) {
+                        mapCenterLon += mapVelLon * dt;
+                        mapCenterLat = clamp(mapCenterLat + mapVelLat * dt, -80f, 80f);
+                        mapVelLon *= decay;
+                        mapVelLat *= decay;
+                        cameraMoving = true;
+                    }
+                } else if (Math.abs(velY) > 0.015f || Math.abs(velX) > 0.015f) {
                     rotY += velY * dt;
                     rotX = clamp(rotX + velX * dt, -1.35f, 1.35f);
                     float decay = (float) Math.exp(-5.5 * dt);
@@ -732,7 +821,10 @@ public final class GlobeView extends View {
                 }
             }
 
-            if (cameraMoving) staticCacheValid = false;
+            if (cameraMoving) {
+                staticCacheValid = false;
+                mapCacheValid = false;
+            }
             boolean drawing = cameraMoving || dragging || scaling;
             if (drawing) {
                 lastPinPulseMs = now;
@@ -804,11 +896,19 @@ public final class GlobeView extends View {
                 staticCacheCanvas = null;
                 staticCacheValid = false;
             }
+            if (mapCache != null) {
+                mapCache.recycle();
+                mapCache = null;
+                mapCacheCanvas = null;
+                mapCacheValid = false;
+            }
             // Drop border rings — reloading reads an 0.8 MB binary file;
             // keeping the float[][] in memory while backgrounded costs
             // several MB for zero visible benefit. They are re-parsed on
             // next foreground. This is the single easiest background win.
             rings = new float[0][];
+            latLonRings = null;
+            latLonReady = false;
             bordersReady = false;
             renderGlobeIdle = false;
         }
@@ -833,8 +933,19 @@ public final class GlobeView extends View {
     }
 
     private boolean isPinVisible() {
-        return !Float.isNaN(pinLat) && !Float.isNaN(pinLon)
-            && pinVector[0] * m20 + pinVector[1] * m21 + pinVector[2] * m22 >= 0f;
+        if (Float.isNaN(pinLat) || Float.isNaN(pinLon)) return false;
+        if (use2dFallback) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return false;
+            float scale = (w / 360f) * zoom;
+            if (scale <= 0) return false;
+            float dl = normLon(pinLon - mapCenterLon);
+            float px = w * 0.5f + dl * scale;
+            float py = h * 0.5f - (pinLat - mapCenterLat) * scale;
+            return px >= -40 && px <= w + 40 && py >= -40 && py <= h + 40;
+        }
+        return pinVector[0] * m20 + pinVector[1] * m21 + pinVector[2] * m22 >= 0f;
     }
 
     private static final float CACHE_SCALE = 0.5f;
@@ -878,30 +989,194 @@ public final class GlobeView extends View {
     }
 
     private volatile boolean use2dFallback;
-    private Bitmap flatMapCache;
+
+    private void buildLatLonIfNeeded() {
+        if (latLonReady && latLonRings != null) return;
+        if (!bordersReady || rings.length == 0) return;
+        float[][] out = new float[rings.length][];
+        for (int ri = 0; ri < rings.length; ri++) {
+            float[] xyz = rings[ri];
+            if (xyz == null) continue;
+            int n = xyz.length / 3;
+            float[] ll = new float[n * 2];
+            for (int i = 0; i < n; i++) {
+                double x = xyz[i * 3], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+                double r = Math.sqrt(x * x + y * y + z * z);
+                if (r < 1e-6) r = 1;
+                double yn = Math.max(-1.0, Math.min(1.0, y / r));
+                float lat = (float) Math.toDegrees(Math.asin(yn));
+                double sp = Math.sqrt(x * x + z * z);
+                float lon;
+                if (sp < 1e-6) lon = -180f;
+                else lon = (float) (Math.toDegrees(Math.atan2(z, -x)) - 180.0);
+                ll[i * 2] = lat;
+                ll[i * 2 + 1] = lon;
+            }
+            out[ri] = ll;
+        }
+        latLonRings = out;
+        latLonReady = true;
+        mapCacheValid = false;
+    }
+
+    private void ensureMapCache(int w, int h) {
+        int cw = Math.max(1, Math.round(w * CACHE_SCALE));
+        int ch = Math.max(1, Math.round(h * CACHE_SCALE));
+        boolean camChanged = Float.isNaN(cacheMapLon)
+            || Math.abs(cacheMapLon - mapCenterLon) > 0.05f
+            || Math.abs(cacheMapLat - mapCenterLat) > 0.05f
+            || Math.abs(cacheMapZoom - zoom) > 0.002f
+            || mapCacheW != cw || mapCacheH != ch;
+        if (mapCacheValid && !camChanged && mapCache != null) return;
+        if (mapCache == null || mapCacheW != cw || mapCacheH != ch) {
+            if (mapCache != null) mapCache.recycle();
+            mapCache = Bitmap.createBitmap(cw, ch, Bitmap.Config.RGB_565);
+            mapCacheCanvas = new Canvas(mapCache);
+            mapCacheW = cw;
+            mapCacheH = ch;
+        }
+        mapCache.eraseColor(Color.TRANSPARENT);
+        float sx = cw / (float) w;
+        float sy = ch / (float) h;
+        mapCacheCanvas.save();
+        mapCacheCanvas.scale(sx, sy);
+        draw2dMap(mapCacheCanvas, w, h);
+        mapCacheCanvas.restore();
+        cacheMapLon = mapCenterLon;
+        cacheMapLat = mapCenterLat;
+        cacheMapZoom = zoom;
+        mapCacheValid = true;
+    }
+
+    private void draw2dMap(Canvas canvas, int w, int h) {
+        canvas.drawColor(MAP_OCEAN);
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float scale = (w / 360f) * zoom;
+        if (scale <= 0) return;
+        // Faint graticule (15 deg) with a slightly brighter equator.
+        for (int lon = -180; lon <= 180; lon += 15) {
+            float dl = normLon(lon - mapCenterLon);
+            float x = cx + dl * scale;
+            if (x < -4 || x > w + 4) continue;
+            canvas.drawLine(x, 0, x, h, gridPaint);
+        }
+        for (int lat = -75; lat <= 75; lat += 15) {
+            float y = cy - (lat - mapCenterLat) * scale;
+            if (y < -4 || y > h + 4) continue;
+            canvas.drawLine(0, y, w, y, lat == 0 ? eqPaint : gridPaint);
+        }
+        buildLatLonIfNeeded();
+        if (latLonRings == null) return;
+        float[] unw = new float[4096];
+        for (int ri = 0; ri < latLonRings.length; ri++) {
+            float[] ll = latLonRings[ri];
+            if (ll == null) continue;
+            int n = ll.length / 2;
+            if (n < 2) continue;
+            if (unw.length < n) unw = new float[n];
+            unw[0] = ll[1];
+            for (int i = 1; i < n; i++) {
+                float d = ll[i * 2 + 1] - ll[(i - 1) * 2 + 1];
+                while (d > 180f) d -= 360f;
+                while (d < -180f) d += 360f;
+                unw[i] = unw[i - 1] + d;
+            }
+            float sum = 0;
+            for (int i = 0; i < n; i++) sum += unw[i];
+            float avg = sum / n;
+            float k = Math.round((mapCenterLon - avg) / 360f);
+            mapPath.rewind();
+            boolean started = false;
+            for (int i = 0; i < n; i++) {
+                float lonS = unw[i] + k * 360f;
+                float x = cx + (lonS - mapCenterLon) * scale;
+                float y = cy - (ll[i * 2] - mapCenterLat) * scale;
+                if (i == 0) {
+                    mapPath.moveTo(x, y);
+                    started = true;
+                } else {
+                    mapPath.lineTo(x, y);
+                }
+            }
+            if (started) {
+                mapPath.close();
+                canvas.drawPath(mapPath, landPaint);
+                canvas.drawPath(mapPath, mapBorderPaint);
+            }
+        }
+    }
+
+    private static float normLon(float d) {
+        while (d > 180f) d -= 360f;
+        while (d < -180f) d += 360f;
+        return d;
+    }
 
     private void draw2dFallback(Canvas canvas, int w, int h) {
-        if (flatMapCache == null) {
-            try {
-                InputStream in = getContext().getAssets().open("globe/2k_earth_nightmap.jpg");
-                byte[] data = new byte[1024 * 1024];
-                int n = in.read(data);
-                in.close();
-                if (n > 0) {
-                    flatMapCache = BitmapFactory.decodeByteArray(data, 0, n);
-                }
-            } catch (Exception ignored) {}
-            if (flatMapCache == null) return;
+        buildLatLonIfNeeded();
+        boolean interactive = dragging || scaling || panActive
+            || Math.abs(mapVelLon) > 0.5f || Math.abs(mapVelLat) > 0.5f;
+        if (interactive) {
+            draw2dMap(canvas, w, h);
+        } else {
+            ensureMapCache(w, h);
+            if (mapCache != null) {
+                float dx = w / (float) mapCache.getWidth();
+                float dy = h / (float) mapCache.getHeight();
+                canvas.save();
+                canvas.scale(dx, dy);
+                canvas.drawBitmap(mapCache, 0, 0, null);
+                canvas.restore();
+            } else {
+                draw2dMap(canvas, w, h);
+            }
         }
-        float sx = w / (float) flatMapCache.getWidth();
-        float sy = h / (float) flatMapCache.getHeight();
-        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG);
-        canvas.save();
-        canvas.scale(sx, sy);
-        canvas.drawBitmap(flatMapCache, 0, 0, p);
-        canvas.restore();
-        // Dim overlay so UI text stays legible over the bright map.
-        canvas.drawColor(0x99000000);
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float scale = (w / 360f) * zoom;
+        drawPin2d(canvas, w, cx, cy, scale);
+    }
+
+    private void drawPin2d(Canvas canvas, int w, float cx, float cy, float scale) {
+        if (Float.isNaN(pinLat) || Float.isNaN(pinLon)) return;
+        float dl = normLon(pinLon - mapCenterLon);
+        float px = cx + dl * scale;
+        float py = cy - (pinLat - mapCenterLat) * scale;
+        if (px < -40 || px > w + 40 || py < -40 || getHeight() + 40 < py) return;
+        float d = density();
+        long now = SystemClock.uptimeMillis();
+        float breath = 0.5f + 0.5f * (float) Math.sin(now / 1000.0 * 1.7);
+        float core = (3.1f + breath * 1.75f) * d;
+        pinPaint.setColor(0x2EFFFFFF);
+        canvas.drawCircle(px, py, core * 2.05f, pinPaint);
+        pinPaint.setColor(BEACON);
+        canvas.drawCircle(px, py, core, pinPaint);
+        pinPaint.setColor(0xFFFFFFFF);
+        canvas.drawCircle(px, py, Math.max(1.1f * d, core * 0.34f), pinPaint);
+        pinPaint.setColor(BEACON);
+        boolean right = px < w * 0.62f;
+        float textX = right ? px + 9f * d : px - 9f * d;
+        labelPaint.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
+        float lineY = py - 2.2f * d;
+        if (pinFlag.length() > 0) {
+            labelPaint.setTextSize(12.5f * d);
+            labelPaint.setColor(0xFFFFFFFF);
+            canvas.drawText(pinFlag, textX, lineY, labelPaint);
+            lineY += 13f * d;
+        }
+        if (pinIp.length() > 0) {
+            labelPaint.setTextSize(10.5f * d);
+            labelPaint.setColor(0xFFE8EAED);
+            canvas.drawText(pinIp, textX, lineY, labelPaint);
+            lineY += 12f * d;
+        }
+        if (pinCity.length() > 0) {
+            labelPaint.setTextSize(9f * d);
+            labelPaint.setColor(0xB8E8E8E8);
+            canvas.drawText(pinCity, textX, lineY, labelPaint);
+        }
+        labelPaint.setTextAlign(Paint.Align.LEFT);
     }
 
     @Override
@@ -946,27 +1221,29 @@ public final class GlobeView extends View {
         drawPinAndBadge(canvas, w, cx, cy, r);
     }
 
-    /** Switch to flat 2D map when the system reports low memory. */
+    /** Switch to the light 2D vector map (low memory or the 2D variant). */
     public void setUse2dFallback(boolean use) {
         if (use2dFallback == use) return;
         use2dFallback = use;
         if (use) {
-            // Drop 3D buffers for the 2D path.
             if (staticCache != null) {
                 staticCache.recycle();
                 staticCache = null;
                 staticCacheCanvas = null;
             }
-            rings = new float[0][];
-            bordersReady = false;
+            // Keep borders (2D needs them) — only the 3D cache is dropped.
+            mapCacheValid = false;
+            staticCacheValid = false;
             renderingActive = false;
             choreographer.removeFrameCallback(ticker);
             tickerPosted = false;
             requestAnimContinue();
         } else {
-            if (flatMapCache != null) {
-                flatMapCache.recycle();
-                flatMapCache = null;
+            if (mapCache != null) {
+                mapCache.recycle();
+                mapCache = null;
+                mapCacheCanvas = null;
+                mapCacheValid = false;
             }
             reloadAfterBackground();
         }
@@ -1127,6 +1404,8 @@ public final class GlobeView extends View {
                 panActive = false;
                 velX = 0;
                 velY = 0;
+                mapVelLon = 0;
+                mapVelLat = 0;
                 lastX = event.getX();
                 lastY = event.getY();
                 lastMoveMs = SystemClock.uptimeMillis();
@@ -1138,19 +1417,35 @@ public final class GlobeView extends View {
                 long now = SystemClock.uptimeMillis();
                 float dt = Math.max(1f / 240f, (now - lastMoveMs) / 1000f);
                 lastMoveMs = now;
-                // Zoom-scaled orbit: closer = slower, farther = faster.
-                float drag = ORBIT_DRAG / Math.max(0.85f, zoom);
-                float rdx = dx * drag;
-                float rdy = dy * drag;
-                rotY += rdx;
-                rotX = clamp(rotX + rdy, -1.35f, 1.35f);
-                float instVx = rdx / dt;
-                float instVy = rdy / dt;
-                final float BLEND = 0.35f;
-                velY = velY * (1f - BLEND) + instVx * BLEND;
-                velX = velX * (1f - BLEND) + instVy * BLEND;
-                velY = clamp(velY, -8f, 8f);
-                velX = clamp(velX, -8f, 8f);
+                if (use2dFallback) {
+                    float scale = (getWidth() / 360f) * Math.max(0.7f, zoom);
+                    if (scale <= 0) scale = 1f;
+                    float mlon = -dx / scale;
+                    float mlat = -dy / scale;
+                    mapCenterLon = normLon(mapCenterLon + mlon);
+                    mapCenterLat = clamp(mapCenterLat + mlat, -80f, 80f);
+                    float instLon = mlon / dt;
+                    float instLat = mlat / dt;
+                    final float BLEND2 = 0.35f;
+                    mapVelLon = mapVelLon * (1f - BLEND2) + instLon * BLEND2;
+                    mapVelLat = mapVelLat * (1f - BLEND2) + instLat * BLEND2;
+                    mapVelLon = clamp(mapVelLon, -180f, 180f);
+                    mapVelLat = clamp(mapVelLat, -90f, 90f);
+                } else {
+                    // Zoom-scaled orbit: closer = slower, farther = faster.
+                    float drag = ORBIT_DRAG / Math.max(0.85f, zoom);
+                    float rdx = dx * drag;
+                    float rdy = dy * drag;
+                    rotY += rdx;
+                    rotX = clamp(rotX + rdy, -1.35f, 1.35f);
+                    float instVx = rdx / dt;
+                    float instVy = rdy / dt;
+                    final float BLEND = 0.35f;
+                    velY = velY * (1f - BLEND) + instVx * BLEND;
+                    velX = velX * (1f - BLEND) + instVy * BLEND;
+                    velY = clamp(velY, -8f, 8f);
+                    velX = clamp(velX, -8f, 8f);
+                }
                 lastX = event.getX();
                 lastY = event.getY();
                 requestAnim();
@@ -1187,12 +1482,19 @@ public final class GlobeView extends View {
             staticCacheCanvas = null;
             staticCacheValid = false;
         }
+        if (mapCache != null) {
+            mapCache.recycle();
+            mapCache = null;
+            mapCacheCanvas = null;
+            mapCacheValid = false;
+        }
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
         staticCacheValid = false;
+        mapCacheValid = false;
         updateRenderingState();
         requestAnimContinue();
     }

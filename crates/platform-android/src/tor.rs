@@ -43,12 +43,58 @@ pub fn tor_socks_port() -> Option<u16> {
 }
 
 pub fn tor_bootstrap_hint() -> String {
-    // Lightweight: if SOCKS accepts, report ready; else bootstrapping.
-    match tor_socks_port() {
-        Some(port) if port_open(port) => format!("OK socks=127.0.0.1:{port}"),
-        Some(port) => format!("BOOTSTRAPPING socks_port={port}"),
+    // Real bootstrap: SOCKS opens before consensus, so port-only is fake.
+    // Parse "Bootstrapped NN%" from tor-stdout.log (Log notice stdout).
+    let guard = slot().lock().ok();
+    let info = guard.as_ref().and_then(|g| {
+        g.as_ref().map(|h| (h.socks_port, h.home.clone()))
+    });
+    match info {
         None => String::from("STOPPED"),
+        Some((port, home)) => {
+            let pct = bootstrap_percent(&home);
+            if pct >= 100 && port_open(port) {
+                format!("OK pct=100 socks=127.0.0.1:{port}")
+            } else if pct >= 0 {
+                format!("BOOTSTRAPPING pct={pct} socks_port={port}")
+            } else if port_open(port) {
+                // No log line yet — still bootstrapping, not ready.
+                format!("BOOTSTRAPPING pct=5 socks_port={port}")
+            } else {
+                format!("BOOTSTRAPPING pct=0 socks_port={port}")
+            }
+        }
     }
+}
+
+fn bootstrap_percent(home: &Path) -> i32 {
+    let log = home.join("tor-stdout.log");
+    let data = match fs::read(&log) {
+        Ok(d) => d,
+        Err(_) => return -1,
+    };
+    // Tail 32 KB is enough (bootstrap lines are recent, log is small).
+    let start = data.len().saturating_sub(32768);
+    let tail = String::from_utf8_lossy(&data[start..]);
+    let mut last = -1;
+    for line in tail.lines().rev() {
+        if let Some(idx) = line.rfind("Bootstrapped ") {
+            let rest = &line[idx + "Bootstrapped ".len()..];
+            let mut num = String::new();
+            for ch in rest.chars() {
+                if ch.is_ascii_digit() {
+                    num.push(ch);
+                } else if !num.is_empty() {
+                    break;
+                }
+            }
+            if let Ok(v) = num.parse::<i32>() {
+                last = v.clamp(0, 100);
+                break;
+            }
+        }
+    }
+    last
 }
 
 fn port_open(port: u16) -> bool {
@@ -96,21 +142,25 @@ fn log_line(home: &Path, msg: &str) {
 /// `native_lib_dir` is `ApplicationInfo.nativeLibraryDir` (contains libTor.so).
 pub fn prepare_tor_home(tor_home: &Path, native_lib_dir: &Path) -> Result<PathBuf> {
     fs::create_dir_all(tor_home.join("data")).context("create tor data dir")?;
-    let lib_tor = {
-        let local = tor_home.join("libTor.so");
-        let bundled = native_lib_dir.join("libTor.so");
-        if local.exists() {
-            local
-        } else if bundled.exists() {
-            bundled
-        } else {
-            bail!(
-                "libTor.so not found in {} or {}. Use the downloadable tor-bundle (first Tor tap downloads it) or install the arm64-v8a Tor bundle.",
-                tor_home.display(),
-                native_lib_dir.display()
-            );
+    let bundled = native_lib_dir.join("libTor.so");
+    let local = tor_home.join("libTor.so");
+    if !bundled.exists() && !local.exists() {
+        bail!(
+            "libTor.so not found in {} or {}. Use the downloadable tor-bundle (first Tor tap downloads it) or install the arm64-v8a Tor bundle.",
+            tor_home.display(),
+            native_lib_dir.display()
+        );
+    }
+    // Copy bundled -> tor_home copy: exec from nativeLibraryDir is denied
+    // on many Android 10+ builds (noexec). The private copy is executable.
+    if bundled.exists() {
+        let need_copy = !local.exists() || fs::metadata(&local).ok().map(|m| m.len())
+            != fs::metadata(&bundled).ok().map(|m| m.len());
+        if need_copy {
+            fs::copy(&bundled, &local).context("copy libTor.so to tor home")?;
         }
-    };
+    }
+    let lib_tor = local;
     // Mark executable best-effort (may already be).
     #[cfg(unix)]
     {
