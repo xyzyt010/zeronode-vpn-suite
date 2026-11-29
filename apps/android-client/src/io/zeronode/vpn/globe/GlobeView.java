@@ -41,10 +41,10 @@ import java.util.Map;
  */
 public final class GlobeView extends View {
     public static volatile boolean FORCE_2D;
-    /** 2D (light) map: equirectangular, land light grey, ocean dark, borders light. */
-    static final int MAP_OCEAN = 0xFF0E1726;
-    static final int MAP_LAND = 0xFFC2CBD7;
-    static final int MAP_BORDER = 0xFFF4F7FA;
+    /** 2D (light) map: equirectangular, dark-grey ocean, mid-grey land, subtle borders. */
+    static final int MAP_OCEAN = 0xFF121212;
+    static final int MAP_LAND = 0xFF333333;
+    static final int MAP_BORDER = 0xFF555555;
     static final int MAP_GRID = 0xFF22314A;
     static final int MAP_EQ = 0xFF34506E;
     private static final int BODY = 0xFF121416;
@@ -62,11 +62,11 @@ public final class GlobeView extends View {
     /** Maximum camera zoom — Refresh IP always flies here. */
     public static final float MAX_ZOOM = 7.2f;
     /**
-     * 2D flat map limits. Zooming out below ~1.1 left huge dark margins
-     * ("vast blackness"), so the floor is raised; the ceiling is lifted a
-     * little for closer inspection of small countries.
+     * 2D flat map limits. The map uses a "cover" fit (see
+     * {@link #mapBaseScale}), so at zoom 1.0 the land spans the full height
+     * and width of the view — there is never a dark bar above or below.
      */
-    private static final float MAP_MIN_ZOOM = 1.10f;
+    private static final float MAP_MIN_ZOOM = 1.0f;
     private static final float MAP_MAX_ZOOM = 9.0f;
     /** Matches Windows COUNTRY_FOCUS_ZOOM for city-level focus. */
     private static final float COUNTRY_FOCUS_ZOOM = 2.55f;
@@ -230,6 +230,15 @@ public final class GlobeView extends View {
         return use2dFallback ? MAP_MAX_ZOOM : MAX_ZOOM;
     }
 
+    /**
+     * Base pixels-per-degree for the flat map. Using the <b>larger</b> of the
+     * width and height fit makes the world cover the whole view at zoom 1.0,
+     * so the land reaches the top and bottom of the screen — no dark bars.
+     */
+    private static float mapBaseScale(float w, float h) {
+        return Math.max(w / 360f, h / 180f);
+    }
+
     private void init(Context context) {
         setBackgroundColor(Color.TRANSPARENT);
         // Software cache of borders is faster than HW layer re-recording 100k lines.
@@ -255,7 +264,7 @@ public final class GlobeView extends View {
         eqPaint.setAntiAlias(true);
         mapBorderPaint.setColor(MAP_BORDER);
         mapBorderPaint.setStyle(Paint.Style.STROKE);
-        mapBorderPaint.setStrokeWidth(1.2f);
+        mapBorderPaint.setStrokeWidth(1.8f);
         mapBorderPaint.setStrokeCap(Paint.Cap.ROUND);
         mapBorderPaint.setStrokeJoin(Paint.Join.ROUND);
         mapBorderPaint.setAntiAlias(true);
@@ -992,7 +1001,7 @@ public final class GlobeView extends View {
             int w = getWidth();
             int h = getHeight();
             if (w <= 0 || h <= 0) return false;
-            float scale = (w / 360f) * zoom;
+            float scale = mapBaseScale(w, h) * zoom;
             if (scale <= 0) return false;
             float dl = normLon(pinLon - mapCenterLon);
             float px = w * 0.5f + dl * scale;
@@ -1130,11 +1139,11 @@ public final class GlobeView extends View {
         canvas.drawColor(MAP_OCEAN);
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float scale = (w / 360f) * zoom;
+        float scale = mapBaseScale(w, h) * zoom;
         if (scale <= 0) return;
         float lonHalf = 180f / zoom;
         float latHalf = (h * 0.5f) / scale;
-        mapBorderPaint.setStrokeWidth(clamp(0.85f + zoom * 0.22f, 1f, 2.4f));
+        mapBorderPaint.setStrokeWidth(clamp(1.5f + zoom * 0.28f, 1.8f, 3.2f));
         // No graticule: the flat map is land + borders + pin only, so it reads
         // like a real map instead of graph paper.
         buildLatLonIfNeeded();
@@ -1215,7 +1224,7 @@ public final class GlobeView extends View {
         }
         float cx = w * 0.5f;
         float cy = h * 0.5f;
-        float scale = (w / 360f) * zoom;
+        float scale = mapBaseScale(w, h) * zoom;
         drawPin2d(canvas, w, cx, cy, scale);
     }
 
@@ -1550,7 +1559,7 @@ public final class GlobeView extends View {
                 float dt = Math.max(1f / 240f, (now - lastMoveMs) / 1000f);
                 lastMoveMs = now;
                 if (use2dFallback) {
-                    float scale = (getWidth() / 360f) * Math.max(minZoom(), zoom);
+                    float scale = mapBaseScale(getWidth(), getHeight()) * Math.max(minZoom(), zoom);
                     if (scale <= 0) scale = 1f;
                     // Google-Maps drag: content follows the finger on both
                     // axes (finger up moves the content up, finger down down).
@@ -1608,7 +1617,7 @@ public final class GlobeView extends View {
         int h = getHeight();
         int w = getWidth();
         if (h <= 0 || w <= 0) return clamp(lat, -80f, 80f);
-        float scale = (w / 360f) * Math.max(minZoom(), z);
+        float scale = mapBaseScale(w, h) * Math.max(minZoom(), z);
         if (scale <= 0) return clamp(lat, -80f, 80f);
         float latHalf = (h * 0.5f) / scale;
         float maxCenter = Math.max(0f, 90f - latHalf);
@@ -1624,8 +1633,8 @@ public final class GlobeView extends View {
         float oldZoom = zoom;
         float newZoom = clamp(oldZoom * factor, minZoom(), maxZoom());
         if (Math.abs(newZoom - oldZoom) < 0.0001f) return;
-        float oldScale = (w / 360f) * Math.max(minZoom(), oldZoom);
-        float newScale = (w / 360f) * Math.max(minZoom(), newZoom);
+        float oldScale = mapBaseScale(w, h) * Math.max(minZoom(), oldZoom);
+        float newScale = mapBaseScale(w, h) * Math.max(minZoom(), newZoom);
         if (oldScale <= 0f || newScale <= 0f) return;
         float focusLon = mapCenterLon + (fx - w * 0.5f) / oldScale;
         float focusLat = mapCenterLat - (fy - h * 0.5f) / oldScale;
@@ -1644,12 +1653,12 @@ public final class GlobeView extends View {
         float w = getWidth();
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float scale = (w / 360f) * Math.max(minZoom(), zoom);
+        float scale = mapBaseScale(w, h) * Math.max(minZoom(), zoom);
         if (scale <= 0) return;
         float tapLon = mapCenterLon + (fx - w * 0.5f) / scale;
         float tapLat = mapCenterLat - (fy - h * 0.5f) / scale;
         float newZoom = clamp(zoom * 1.7f, minZoom(), maxZoom());
-        float newScale = (w / 360f) * newZoom;
+        float newScale = mapBaseScale(w, h) * newZoom;
         panStartY = mapCenterLon;
         panStartX = mapCenterLat;
         panStartZoom = zoom;

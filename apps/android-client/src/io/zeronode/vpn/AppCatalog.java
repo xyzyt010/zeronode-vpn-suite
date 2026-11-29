@@ -91,6 +91,34 @@ final class AppCatalog {
         }
     }
 
+    interface IconListener {
+        void onIcon(AppInfo info, Drawable icon);
+    }
+
+    private static final java.util.concurrent.ExecutorService ICON_POOL =
+        java.util.concurrent.Executors.newFixedThreadPool(2);
+
+    /**
+     * Load one launcher icon off the main thread and hand it back on the UI
+     * thread. Rendering the list no longer blocks on 100+ icon lookups, so
+     * opening the app-protection page stays instant.
+     */
+    static void loadIcon(final Context ctx, final AppInfo info, final IconListener listener) {
+        if (info == null || listener == null) return;
+        final Context app = ctx.getApplicationContext();
+        ICON_POOL.execute(new Runnable() {
+            @Override public void run() {
+                final Drawable d = iconFor(app, info);
+                if (d == null) return;
+                MAIN.post(new Runnable() {
+                    @Override public void run() {
+                        listener.onIcon(info, d);
+                    }
+                });
+            }
+        });
+    }
+
     static void load(final Context ctx, final Listener listener) {
         List<AppInfo> ready;
         boolean icons;

@@ -30,7 +30,7 @@ final class OnboardingScreen {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setVisibility(View.GONE);
         page.setClickable(true);
-        page.setBackgroundColor(0xF014161A);
+        page.setBackgroundColor(0xFF121212);
         int topPad = a.statusBarInsetPx() + a.dp(24);
         page.setPadding(a.dp(24), topPad, a.dp(24), a.dp(28));
         page.setGravity(Gravity.CENTER_HORIZONTAL);

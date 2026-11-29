@@ -9,7 +9,7 @@
 #
 # Offline: .\install-vpn-client-android.ps1 -OfflineApk .\ZeroNode-VPN-Client-Android-arm64-3D.apk
 param(
-    [string]$ReleaseTag = "android-v0.4.31-client-only",
+    [string]$ReleaseTag = "android-v0.4.32-client-only",
     [string]$OfflineApk = "",
     [switch]$TwoD
 )

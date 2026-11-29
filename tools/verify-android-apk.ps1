@@ -40,7 +40,7 @@ $manifest = & (Join-Path $buildTools.FullName "aapt.exe") dump xmltree $ApkPath 
 if ($LASTEXITCODE -ne 0) { throw "aapt manifest dump failed" }
 
 foreach ($pattern in @(
-    "package: name='io.zeronode.vpn' versionCode='431' versionName='0.4.31'",
+    "package: name='io.zeronode.vpn' versionCode='432' versionName='0.4.32'",
     "sdkVersion:'29'",
     "targetSdkVersion:'34'"
 )) {

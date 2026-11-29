@@ -68,33 +68,40 @@ pub fn tor_bootstrap_hint() -> String {
 }
 
 fn bootstrap_percent(home: &Path) -> i32 {
-    let log = home.join("tor-stdout.log");
-    let data = match fs::read(&log) {
-        Ok(d) => d,
-        Err(_) => return -1,
-    };
-    // Tail 32 KB is enough (bootstrap lines are recent, log is small).
-    let start = data.len().saturating_sub(32768);
-    let tail = String::from_utf8_lossy(&data[start..]);
-    let mut last = -1;
-    for line in tail.lines().rev() {
-        if let Some(idx) = line.rfind("Bootstrapped ") {
-            let rest = &line[idx + "Bootstrapped ".len()..];
-            let mut num = String::new();
-            for ch in rest.chars() {
-                if ch.is_ascii_digit() {
-                    num.push(ch);
-                } else if !num.is_empty() {
+    // Prefer the dedicated notice log (line-flushed by Tor), and fall back to
+    // the older stdout capture so both layouts work.
+    for name in ["tor-notice.log", "tor-stdout.log"] {
+        let log = home.join(name);
+        let data = match fs::read(&log) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        // Tail 64 KB is enough (bootstrap lines are recent).
+        let start = data.len().saturating_sub(65536);
+        let tail = String::from_utf8_lossy(&data[start..]);
+        let mut last = -1;
+        for line in tail.lines().rev() {
+            if let Some(idx) = line.rfind("Bootstrapped ") {
+                let rest = &line[idx + "Bootstrapped ".len()..];
+                let mut num = String::new();
+                for ch in rest.chars() {
+                    if ch.is_ascii_digit() {
+                        num.push(ch);
+                    } else if !num.is_empty() {
+                        break;
+                    }
+                }
+                if let Ok(v) = num.parse::<i32>() {
+                    last = v.clamp(0, 100);
                     break;
                 }
             }
-            if let Ok(v) = num.parse::<i32>() {
-                last = v.clamp(0, 100);
-                break;
-            }
+        }
+        if last >= 0 {
+            return last;
         }
     }
-    last
+    -1
 }
 
 fn port_open(port: u16) -> bool {
@@ -197,21 +204,28 @@ fn write_torrc(home: &Path, socks_port: u16) -> Result<PathBuf> {
     // circuit/onion heap 15-25 MB -> 8-12 MB. Trims ~20 MB vs 0.4.23 caps.
     body.push_str("NumCPUs 1\n");
     body.push_str("ClientOnly 1\n");
-    body.push_str("ClientUseEntryGuards 0\n");
-    body.push_str("UseEntryGuards 0\n");
-    body.push_str("NumEntryGuards 2\n");
+    // Keep the default entry-guard behaviour: disabling guards (older build)
+    // made some networks limp at "Asking for relay descriptors".
     body.push_str("ORPort 0\n");
     body.push_str("DirPort 0\n");
     body.push_str("HTTPTunnelPort 0\n");
-    body.push_str("MaxOnionsPending 1\n");
-    body.push_str("MaxClientCircuitsPending 2\n");
     body.push_str("ConnectionPadding 0\n");
     body.push_str("ReducedConnectionPadding 1\n");
-    body.push_str("FetchDirInfoEarly 0\n");
-    body.push_str("FetchUselessCertificates 0\n");
     body.push_str("DownloadExtraInfo 0\n");
+    body.push_str("TestSocks 0\n");
+    body.push_str("WarnUnsafeSocks 0\n");
     body.push_str("DisableNetwork 0\n");
+    // Bootstrap reliability on slow mobile networks: keep retrying dir
+    // mirrors and keep several descriptor fetches in flight so a single
+    // flaky mirror can never pin us at 45-50%.
+    body.push_str("ClientBootstrapConsensusAuthorityDownloadSchedule 2,4,8,16,32,60,120\n");
+    body.push_str("ClientBootstrapConsensusFallbackDownloadSchedule 2,4,8,16,32,60,120\n");
+    body.push_str("ClientBootstrapConsensusMaxInProgressTries 6\n");
+    body.push_str("ClientBootstrapConsensusMaxDownloadTries 12\n");
+    // Log to a real file too: when stdout is a file, C stdio may buffer, so
+    // the UI could read a stale percentage. Tor's file logger flushes per line.
     body.push_str("Log notice stdout\n");
+    body.push_str(&format!("Log notice file {}\n", home.join("tor-notice.log").display()));
     if geoip.exists() {
         body.push_str(&format!("GeoIPFile {}\n", geoip.display()));
     }

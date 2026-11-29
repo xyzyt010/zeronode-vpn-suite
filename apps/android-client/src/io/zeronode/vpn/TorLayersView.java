@@ -5,16 +5,17 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.RectF;
+import android.graphics.drawable.Drawable;
 import android.view.View;
 import android.view.animation.AccelerateDecelerateInterpolator;
 
 /**
- * Tor onion visual for the top of the map: Entry - Middle - Exit dots on a
- * line. Progress fills the line purple; dots light as the fill passes them
- * (Entry first, then Middle, then Exit). Progress changes are interpolated
- * so the fill glides instead of jumping between bootstrap reports. Only the
- * exit IP is shown — per-hop IPs are hidden by Tor's design (the SOCKS
- * interface does not expose live circuit IPs).
+ * Tor onion visual for the top of the map: Entry - Middle - Exit nodes on a
+ * line. The line fills purple and the nodes light as the fill passes them
+ * (Entry first, then Middle, then Exit). When the exit is ready the Exit node
+ * becomes a purple Tor icon instead of a dot. No user IP is shown here — the
+ * per-hop addresses are never available through the SOCKS interface, and the
+ * pre-connect public IP must not be leaked into this widget.
  */
 final class TorLayersView extends View {
     static final int PURPLE = 0xFFA855F7;
@@ -27,13 +28,12 @@ final class TorLayersView extends View {
     private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dotPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint labelPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint ipPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF pillRect = new RectF();
 
     private float progress;
     private float shownProgress;
-    private String exitIp = "";
     private ValueAnimator progressAnim;
+    private Drawable torIcon;
 
     TorLayersView(Context context) {
         super(context);
@@ -42,13 +42,20 @@ final class TorLayersView extends View {
         trackPaint.setColor(GREY_TRACK);
         fillPaint.setColor(PURPLE);
         labelPaint.setTextAlign(Paint.Align.CENTER);
-        ipPaint.setTextAlign(Paint.Align.RIGHT);
-        ipPaint.setColor(0xFFE8EAED);
+        try {
+            Drawable d = context.getDrawable(R.drawable.ic_proto_tor);
+            if (d != null) {
+                d = d.mutate();
+                d.setColorFilter(PURPLE_LIGHT, android.graphics.PorterDuff.Mode.SRC_IN);
+                torIcon = d;
+            }
+        } catch (Exception ignored) {
+        }
     }
 
+    /** {@code ip} is accepted for call-site stability but never rendered. */
     void setProgress(float p, String ip) {
         float clamped = Math.max(0f, Math.min(1f, p));
-        exitIp = ip == null ? "" : ip;
         if (Math.abs(clamped - progress) < 0.001f) {
             invalidate();
             return;
@@ -102,19 +109,24 @@ final class TorLayersView extends View {
         float[] xs = {padX, padX + lineW * 0.5f, padX + lineW};
         String[] labels = {"Entry", "Middle", "Exit"};
         float[] thresholds = {0.02f, 0.5f, 0.92f};
+        boolean done = shownProgress >= 0.999f;
         labelPaint.setTextSize(10.5f * d);
         for (int i = 0; i < 3; i++) {
             boolean lit = shownProgress >= thresholds[i];
-            dotPaint.setColor(lit ? PURPLE_LIGHT : GREY_TRACK);
-            canvas.drawCircle(xs[i], lineY, 6.5f * d, dotPaint);
-            dotPaint.setColor(lit ? PURPLE : 0xFF2A2E36);
-            canvas.drawCircle(xs[i], lineY, 3.8f * d, dotPaint);
+            if (i == 2 && done && torIcon != null) {
+                // Exit reached: show the purple Tor glyph in place of the dot.
+                float half = 9.5f * d;
+                torIcon.setBounds(Math.round(xs[i] - half), Math.round(lineY - half),
+                    Math.round(xs[i] + half), Math.round(lineY + half));
+                torIcon.draw(canvas);
+            } else {
+                dotPaint.setColor(lit ? PURPLE_LIGHT : GREY_TRACK);
+                canvas.drawCircle(xs[i], lineY, 6.5f * d, dotPaint);
+                dotPaint.setColor(lit ? PURPLE : 0xFF2A2E36);
+                canvas.drawCircle(xs[i], lineY, 3.8f * d, dotPaint);
+            }
             labelPaint.setColor(lit ? 0xFFF3E8FF : GREY_LABEL);
             canvas.drawText(labels[i], xs[i], lineY + 24f * d, labelPaint);
-        }
-        if (exitIp.length() > 0 && !"-".equals(exitIp)) {
-            ipPaint.setTextSize(11f * d);
-            canvas.drawText(exitIp, padX + lineW, lineY + 40f * d, ipPaint);
         }
     }
 

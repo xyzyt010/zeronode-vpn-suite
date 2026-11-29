@@ -24,7 +24,7 @@ final class SettingsScreen {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setVisibility(View.GONE);
         page.setClickable(true);
-        page.setBackgroundColor(0xFF0B0D10);
+        page.setBackgroundColor(0xFF121212);
         int topPad = a.statusBarInsetPx() + a.dp(10);
         page.setPadding(a.dp(16), topPad, a.dp(16), a.dp(16));
 
@@ -69,6 +69,9 @@ final class SettingsScreen {
         LinearLayout.LayoutParams ilp = mw();
         ilp.topMargin = a.dp(14);
         body.addView(ipLookupCard(a), ilp);
+        LinearLayout.LayoutParams toriLp = mw();
+        toriLp.topMargin = a.dp(14);
+        body.addView(torIsolationCard(a), toriLp);
         LinearLayout.LayoutParams glp = mw();
         glp.topMargin = a.dp(14);
         body.addView(guideCard(a), glp);
@@ -382,16 +385,16 @@ final class SettingsScreen {
     private static View ipLookupCard(final MainActivity a) {
         LinearLayout card = section(a);
         card.addView(sectionTitle(a, "IP lookup", 0xFFE8EAED), mw());
-        card.addView(muted(a, "Same family as the desktop client (DB-IP). One CSV covers IPv4 + IPv6."), mw());
+        card.addView(muted(a, "Offline: DB-IP Lite City CSV, IPv4 + IPv6. Online: ipwho.is \u2192 ip-api.com \u2192 ipapi.co (the desktop client's services)."), mw());
 
         final LinearLayout modes = new LinearLayout(a);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams mlp = mw();
         mlp.topMargin = a.dp(10);
-        final TextView offChip = ipChip(a, "Off");
+        final TextView onlineChip = ipChip(a, "Online");
         final TextView offlineChip = ipChip(a, "Offline");
         final TextView hybridChip = ipChip(a, "Hybrid");
-        modes.addView(offChip, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
+        modes.addView(onlineChip, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
         LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
         m1.leftMargin = a.dp(6);
         modes.addView(offlineChip, m1);
@@ -411,6 +414,12 @@ final class SettingsScreen {
         dlp.topMargin = a.dp(4);
         card.addView(disk, dlp);
 
+        final TextView src = muted(a, "Source: download.db-ip.com \u00b7 dbip-city-lite-YYYY-MM.csv.gz (IPv4) + dbip-city-lite-ipv6-YYYY-MM.csv.gz (IPv6)");
+        src.setTextColor(0xFF8A9098);
+        LinearLayout.LayoutParams srclp = mw();
+        srclp.topMargin = a.dp(2);
+        card.addView(src, srclp);
+
         final android.widget.ProgressBar bar = new android.widget.ProgressBar(
             a, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(1000);
@@ -422,30 +431,35 @@ final class SettingsScreen {
         pct.setVisibility(View.GONE);
         card.addView(pct, mw());
 
+        final TextView downloadBtn = smallBtn(a, "Download", null);
+        final TextView deleteBtn = smallBtn(a, "Delete", null);
+
         final Runnable refresh = new Runnable() {
             @Override public void run() {
                 String m = OfflineIpDb.mode(a);
                 boolean has = OfflineIpDb.hasDatabase(a);
-                styleIpChip(a, offChip, OfflineIpDb.MODE_OFF.equals(m));
+                styleIpChip(a, onlineChip, OfflineIpDb.MODE_ONLINE.equals(m));
                 styleIpChip(a, offlineChip, OfflineIpDb.MODE_OFFLINE.equals(m));
                 styleIpChip(a, hybridChip, OfflineIpDb.MODE_HYBRID.equals(m));
                 status.setText(offlineDbStatus(a));
+                downloadBtn.setText(has ? "Update" : "Download");
+                deleteBtn.setVisibility(has ? View.VISIBLE : View.GONE);
                 disk.setText(has
                     ? "On-device size: " + OfflineIpDb.databaseSizeText(a)
                       + ". Delete any time; it is never re-downloaded unless you ask."
-                    : "Storage: installs to internal storage (a DB-IP city CSV can be tens of MB). Nothing is kept until you tap Download.");
+                    : "Storage: DB-IP City Lite is ~25\u201335 MB per family (~60\u201390 MB on disk). Nothing is kept until you tap Download.");
             }
         };
         View.OnClickListener modeClick = new View.OnClickListener() {
             @Override public void onClick(View v) {
-                if (v == offChip) {
-                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFF);
+                if (v == onlineChip) {
+                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_ONLINE);
                 } else if (v == offlineChip) {
                     OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFFLINE);
                 } else {
                     OfflineIpDb.setMode(a, OfflineIpDb.MODE_HYBRID);
                 }
-                if (!OfflineIpDb.hasDatabase(a) && !OfflineIpDb.MODE_OFF.equals(OfflineIpDb.mode(a))) {
+                if (!OfflineIpDb.hasDatabase(a) && OfflineIpDb.enabled(a)) {
                     a.setNotice("Mode saved. Download the database to use it.");
                 } else {
                     a.setNotice("IP lookup: " + OfflineIpDb.modeLabel(a));
@@ -453,16 +467,11 @@ final class SettingsScreen {
                 refresh.run();
             }
         };
-        offChip.setOnClickListener(modeClick);
+        onlineChip.setOnClickListener(modeClick);
         offlineChip.setOnClickListener(modeClick);
         hybridChip.setOnClickListener(modeClick);
-        refresh.run();
 
-        LinearLayout actions = new LinearLayout(a);
-        actions.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams alp = mw();
-        alp.topMargin = a.dp(6);
-        actions.addView(smallBtn(a, "Download / Update", new View.OnClickListener() {
+        downloadBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 final View busy = v;
                 busy.setEnabled(false);
@@ -495,7 +504,7 @@ final class SettingsScreen {
                                 busy.setEnabled(true);
                                 bar.setVisibility(View.GONE);
                                 pct.setVisibility(View.GONE);
-                                if (ok && OfflineIpDb.MODE_OFF.equals(OfflineIpDb.mode(a))) {
+                                if (ok && !OfflineIpDb.enabled(a)) {
                                     OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFFLINE);
                                 }
                                 refresh.run();
@@ -507,17 +516,26 @@ final class SettingsScreen {
                     }
                 }, "zn-ipdb-download").start();
             }
-        }), new LinearLayout.LayoutParams(0, a.dp(42), 1f));
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
-        clp.leftMargin = a.dp(8);
-        actions.addView(smallBtn(a, "Delete", new View.OnClickListener() {
+        });
+
+        deleteBtn.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 OfflineIpDb.deleteDatabase(a);
                 refresh.run();
-                a.setNotice("Offline IP database deleted. Live APIs will be used.");
+                a.setNotice("Offline IP database deleted. Online APIs will be used.");
             }
-        }), clp);
+        });
+
+        LinearLayout actions = new LinearLayout(a);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams alp = mw();
+        alp.topMargin = a.dp(6);
+        actions.addView(downloadBtn, new LinearLayout.LayoutParams(0, a.dp(42), 1f));
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
+        clp.leftMargin = a.dp(8);
+        actions.addView(deleteBtn, clp);
         card.addView(actions, alp);
+        refresh.run();
         return card;
     }
 
@@ -552,7 +570,37 @@ final class SettingsScreen {
         }
         String version = OfflineIpDb.version(a);
         return "Mode: " + mode + " \u00b7 installed \u00b7 " + OfflineIpDb.databaseSizeText(a)
-            + (version.length() > 0 ? " \u00b7 v" + version : "");
+            + (version.length() > 0 ? " \u00b7 " + version : "");
+    }
+
+    /**
+     * Explains Tor app isolation and shows how many apps are routed through
+     * the tunnel (the per-app split also used by WireGuard/Outline).
+     */
+    private static View torIsolationCard(final MainActivity a) {
+        LinearLayout card = section(a);
+        LinearLayout head = new LinearLayout(a);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView ic = Icons.of(a, Icons.TOR, 0xFFC084FC);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(20), a.dp(20));
+        ilp.rightMargin = a.dp(8);
+        head.addView(ic, ilp);
+        head.addView(sectionTitle(a, "Tor app isolation", 0xFFC084FC),
+            new LinearLayout.LayoutParams(0, vw(), 1f));
+        card.addView(head, mw());
+        card.addView(muted(a, "When Tor is connected, the apps you choose here are routed through the Tor circuit; every other app keeps using the direct network. The same per-app list drives WireGuard and Outline too."), mw());
+        final TextView sub = muted(a, AppSplitStore.summaryLabel(a));
+        sub.setTextColor(0xFFC4C8CE);
+        LinearLayout.LayoutParams slp = mw();
+        slp.topMargin = a.dp(6);
+        card.addView(sub, slp);
+        card.setClickable(true);
+        card.setFocusable(true);
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { a.openAppProtect(); }
+        });
+        return card;
     }
 
     private static View guideCard(final MainActivity a) {

@@ -20,7 +20,7 @@ final class GuideScreen {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setVisibility(View.GONE);
         page.setClickable(true);
-        page.setBackgroundColor(0xFF0B0D10);
+        page.setBackgroundColor(0xFF121212);
         int topPad = a.statusBarInsetPx() + a.dp(10);
         page.setPadding(a.dp(16), topPad, a.dp(16), a.dp(16));
 

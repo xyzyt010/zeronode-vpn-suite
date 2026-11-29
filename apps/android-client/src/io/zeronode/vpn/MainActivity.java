@@ -709,13 +709,13 @@ public final class MainActivity extends Activity {
 
     private View buildLayout() {
         rootFrame = new FrameLayout(this);
-        rootFrame.setBackgroundColor(Color.BLACK);
+        rootFrame.setBackgroundColor(0xFF121212);
 
         SleekScrollView scroll = new SleekScrollView(this);
         scroll.setFillViewport(true);
         // The home screen is a full page, not a component: no scrollbar here.
         scroll.setBarEnabled(false);
-        scroll.setBackgroundColor(Color.BLACK);
+        scroll.setBackgroundColor(0xFF121212);
         try {
             scroll.setSmoothScrollingEnabled(true);
         } catch (Exception ignored) {
@@ -1135,14 +1135,11 @@ public final class MainActivity extends Activity {
         lockIcon = new ImageView(this);
         lockIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         lockIcon.setAdjustViewBounds(false);
-        // Extra padding leaves room for the radial glow while the glyph itself
-        // grows a touch (34dp vs the old 30dp).
-        lockIcon.setPadding(dp(5), dp(5), dp(5), dp(5));
+        // Bright state-coloured glyph only — no glow disc or box behind it.
         lockIcon.setImageResource(R.drawable.ic_unlock);
         lockIcon.setColorFilter(MUTED_RED);
-        lockIcon.setBackground(lockGlowDrawable(MUTED_RED));
         lockIcon.setContentDescription("Disconnected");
-        col.addView(lockIcon, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        col.addView(lockIcon, new LinearLayout.LayoutParams(dp(34), dp(34)));
 
         connectionTimerView = new TextView(this);
         connectionTimerView.setText("");
@@ -1174,22 +1171,6 @@ public final class MainActivity extends Activity {
         return live ? MUTED_GREEN : MUTED_RED;
     }
 
-    /** Soft radial halo in the state colour, drawn behind the lock glyph. */
-    private GradientDrawable lockGlowDrawable(int tint) {
-        GradientDrawable glow = new GradientDrawable();
-        glow.setShape(GradientDrawable.OVAL);
-        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
-        glow.setGradientCenter(0.5f, 0.5f);
-        glow.setGradientRadius(dp(24));
-        int rgb = tint & 0x00FFFFFF;
-        glow.setColors(new int[]{
-            rgb | 0x70000000,
-            rgb | 0x2A000000,
-            rgb | 0x00000000
-        });
-        return glow;
-    }
-
     /** Smooth minimal colour + icon swap (standard professional lock). */
     private void animateCapsule(final int glyphTint, final boolean locked, final boolean tor) {
         if (lockBadge == null || lockIcon == null) return;
@@ -1197,7 +1178,6 @@ public final class MainActivity extends Activity {
         lockGlyphLocked = locked;
         lockIcon.setImageResource(locked ? R.drawable.ic_lock : R.drawable.ic_unlock);
         lockIcon.setColorFilter(glyphTint);
-        lockIcon.setBackground(lockGlowDrawable(glyphTint));
         lockIcon.setContentDescription(
             tor ? (locked ? "Tor connected" : "Tor connecting")
                 : (locked ? "Connected" : "Disconnected"));
@@ -2716,6 +2696,26 @@ public final class MainActivity extends Activity {
         return bg;
     }
 
+    private GradientDrawable roundRect(int color, int radiusPx, int strokeColor, int strokeW) {
+        GradientDrawable g = new GradientDrawable();
+        g.setCornerRadius(radiusPx);
+        g.setColor(color);
+        if (strokeW > 0) g.setStroke(strokeW, strokeColor);
+        return g;
+    }
+
+    /** Simple pressed-state highlight (no ripple): lightens while touched. */
+    private android.graphics.drawable.StateListDrawable pressable(
+        int normal, int pressed, int radiusPx, int strokeColor, int strokeW
+    ) {
+        android.graphics.drawable.StateListDrawable s =
+            new android.graphics.drawable.StateListDrawable();
+        s.addState(new int[]{android.R.attr.state_pressed},
+            roundRect(pressed, radiusPx, strokeColor, strokeW));
+        s.addState(new int[]{}, roundRect(normal, radiusPx, strokeColor, strokeW));
+        return s;
+    }
+
     /**
      * Open a popup under the anchor, or above it when the list would run past
      * the bottom of the screen, capped to the room that is actually free.
@@ -3345,11 +3345,7 @@ public final class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(14), dp(12), dp(12), dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(10));
-        bg.setColor(0xFF14181E);
-        bg.setStroke(dp(1), 0x2AFFFFFF);
-        row.setBackground(bg);
+        row.setBackground(pressable(0xFF14181E, 0xFF232A34, dp(10), 0x2AFFFFFF, dp(1)));
         row.setClickable(true);
         row.setFocusable(true);
         LinearLayout.LayoutParams rowLp = mw();
@@ -3418,7 +3414,7 @@ public final class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
         page.setVisibility(View.GONE);
         page.setClickable(true);
-        page.setBackgroundColor(0xFF0B0D10);
+        page.setBackgroundColor(0xFF121212);
         int topPad = statusBarInsetPx() + dp(10);
         page.setPadding(dp(16), topPad, dp(16), dp(16));
 
@@ -3516,6 +3512,8 @@ public final class MainActivity extends Activity {
         if (appProtectPage != null) appProtectPage.setVisibility(View.GONE);
         updateAppSplitSummary();
     }
+
+    void openAppProtect() { openAppProtectPage(); }
 
     void openSettings(String section) {
         if (settingsPage == null) return;
@@ -3639,13 +3637,27 @@ public final class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setPadding(dp(10), dp(8), dp(10), dp(8));
         row.setMinimumHeight(dp(52));
-        ImageView icon = new ImageView(this);
-        android.graphics.drawable.Drawable lazyIcon = AppCatalog.iconFor(this, app);
-        if (lazyIcon != null) icon.setImageDrawable(lazyIcon);
-        else icon.setBackgroundColor(0xFF2A2E36);
+        // Simple pressed highlight so a tap is clearly acknowledged.
+        row.setBackground(pressable(0x00000000, 0x22FFFFFF, dp(8), 0, 0));
+        row.setClickable(true);
+        row.setFocusable(true);
+        final ImageView icon = new ImageView(this);
+        icon.setTag(app.pkg);
+        // Placeholder now; the real icon loads off the main thread so a long
+        // app list never stalls the page open.
+        icon.setBackgroundColor(0xFF2A2E36);
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(34), dp(34));
         ilp.rightMargin = dp(12);
         row.addView(icon, ilp);
+        AppCatalog.loadIcon(this, app, new AppCatalog.IconListener() {
+            @Override public void onIcon(AppCatalog.AppInfo info, android.graphics.drawable.Drawable d) {
+                if (d == null) return;
+                if (info.pkg.equals(icon.getTag())) {
+                    icon.setBackground(null);
+                    icon.setImageDrawable(d);
+                }
+            }
+        });
         TextView label = new TextView(this);
         label.setText(app.label);
         label.setTextColor(Color.WHITE);
@@ -3666,6 +3678,9 @@ public final class MainActivity extends Activity {
             }
         });
         row.addView(sw, dp(42), dp(26));
+        row.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sw.performClick(); }
+        });
         return row;
     }
 
@@ -3922,11 +3937,15 @@ public final class MainActivity extends Activity {
                     }
                     torSocksUp = true;
                     torSocksPort = port;
-                    postProgress("tor", 0.55f, "SOCKS ready :" + port + " · building circuits");
-                    // Wait for real bootstrap (Bootstrapped 100% in tor log).
-                    // SOCKS alone is not ready — circuits still need consensus.
+                    postProgress("tor", 0.55f, "SOCKS ready :" + port + " \u00b7 building circuits");
+                    // Wait for real bootstrap (Bootstrapped 100% in the Tor log).
+                    // SOCKS alone is not ready \u2014 circuits still need consensus.
+                    // Generous window (up to 4 minutes); the UI keeps updating.
                     boolean bootstrapped = false;
-                    for (int i = 0; i < 120; i++) {
+                    boolean triedBridgeFallback = false;
+                    boolean bridgesOn = BridgeStore.enabled(MainActivity.this);
+                    int waited = 0;
+                    for (int i = 0; i < 480; i++) {
                         String boot = NativeBridge.torBootstrap();
                         int pct = parseBootPct(boot);
                         if (pct >= 0) lastTorBootPct = pct;
@@ -3938,18 +3957,63 @@ public final class MainActivity extends Activity {
                         if (boot != null && boot.startsWith("STOPPED")) break;
                         float frac = 0.55f + (pct >= 0 ? (pct / 100f) * 0.13f : 0f);
                         postProgress("tor", frac,
-                            pct >= 0 ? ("bootstrapping " + pct + "%") : "bootstrapping…");
-                        try { Thread.sleep(500); } catch (InterruptedException ie) { Thread.currentThread().interrupt(); break; }
+                            pct >= 0 ? ("bootstrapping " + pct + "%") : "bootstrapping...");
+                        // Direct Tor pinned low (typical of a network that
+                        // blocks relays): retry once over the built-in
+                        // Snowflake bridge, which lyrebird implements.
+                        if (!triedBridgeFallback && !bridgesOn && waited >= 90
+                            && (pct < 0 || pct < 50)) {
+                            triedBridgeFallback = true;
+                            bridgesOn = true;
+                            try {
+                                BridgeStore.setMode(MainActivity.this, BridgeStore.MODE_SNOWFLAKE);
+                                BridgeStore.writeTorrcExtra(MainActivity.this, home);
+                            } catch (Exception ignored) {
+                            }
+                            handler.post(new Runnable() {
+                                @Override public void run() {
+                                    setNotice("Direct Tor looks blocked here \u2014 retrying via Snowflake bridges\u2026");
+                                }
+                            });
+                            postProgress("tor", 0.30f, "retrying via Snowflake bridges\u2026");
+                            String retry = NativeBridge.startTorSocks(
+                                home.getAbsolutePath(),
+                                TorBundle.nativeLibDir(MainActivity.this)
+                            );
+                            Map<String, String> rkv = parseKV(retry);
+                            if (!"OK".equals(rkv.get("status"))) {
+                                break;
+                            }
+                            try {
+                                if (rkv.get("socks_port") != null) {
+                                    torSocksPort = Integer.parseInt(rkv.get("socks_port"));
+                                }
+                            } catch (NumberFormatException ignored) {
+                            }
+                            lastTorBootPct = -1;
+                            waited = 0;
+                            continue;
+                        }
+                        waited++;
+                        try { Thread.sleep(500); } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
                     }
                     if (!bootstrapped) {
                         final String stale = NativeBridge.torBootstrap();
+                        final boolean bridgeNow = BridgeStore.enabled(MainActivity.this);
                         handler.post(new Runnable() {
                             @Override public void run() {
                                 connecting = false;
                                 activePhase = "error";
                                 updateConnectionPill("error", null);
                                 setProgressUi("tor", 0f, "Tor bootstrap timed out");
-                                setNotice("Tor took too long to bootstrap (" + (stale != null ? stale : "") + "). Check network, then retry.");
+                                setNotice("Tor did not finish bootstrapping ("
+                                    + (stale != null ? stale : "")
+                                    + "). " + (bridgeNow
+                                        ? "Try another network, or paste fresh obfs4 bridges in Settings."
+                                        : "Your network may block Tor \u2014 turn on bridges in Settings."));
                                 updatePrimaryButton();
                             }
                         });
@@ -4628,7 +4692,7 @@ public final class MainActivity extends Activity {
         card.setPadding(dp(12), dp(10), dp(12), dp(10));
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(10));
-        bg.setColor(isActive ? 0xFF141619 : 0xFF0A0A0A);
+        bg.setColor(isActive ? 0xFF242424 : 0xFF1A1A1A);
         bg.setStroke(dp(1), isActive ? 0xFFE8EAED : 0xFF1A1A1A);
         card.setBackground(bg);
 
