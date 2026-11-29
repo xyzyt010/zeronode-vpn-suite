@@ -10,23 +10,20 @@ import android.widget.ScrollView;
 /**
  * ScrollView with a real, correctly-mapped vertical scrollbar.
  *
- * <p>Thumb length is the visible fraction ({@code viewport / content}) and
- * position is the exact scroll fraction ({@code scrollY / maxScroll}) — same
- * as a web page. The thumb is draggable 1:1 and tapping the track centres
- * the thumb under the finger. The bar is visible whenever content overflows
- * (popup lists) and hidden on full-screen pages that call
- * {@link #setThumbEnabled(boolean)} with {@code false}.
- *
- * <p>Geometry lives in {@link #thumbMetrics()}, used by both drawing and
- * touch, so the bar is always exactly where it is drawn.
+ * <p>Geometry comes from the ScrollView's own metrics
+ * ({@link #computeVerticalScrollRange()}, {@code ...Extent()},
+ * {@code ...Offset()}), so the thumb length is exactly the visible fraction
+ * and its position is exactly the scroll fraction — identical mapping to a
+ * web page, with no stale child-height guesses. The thumb is draggable 1:1,
+ * tapping the track jumps it under the finger, and the bar stays visible on
+ * every surface (home, Settings, Guide, app list, popup lists) whenever the
+ * content overflows.
  */
 final class SleekScrollView extends ScrollView {
-    private static final float MIN_THUMB_DP = 18f;
-    private static final float BAR_HIT_DP = 14f;
+    private static final float MIN_THUMB_DP = 24f;
 
     private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint trackPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private boolean thumbEnabled = true;
     private boolean draggingThumb;
     private float dragGrab;
 
@@ -36,16 +33,8 @@ final class SleekScrollView extends ScrollView {
         setHorizontalScrollBarEnabled(false);
         setScrollbarFadingEnabled(false);
         setOverScrollMode(View.OVER_SCROLL_NEVER);
-        thumbPaint.setColor(0xB0FFFFFF);     // clearly visible thumb
-        trackPaint.setColor(0x1FFFFFFF);     // faint full-height track
-    }
-
-    /** Turn the scrollbar on (popup lists) or off (full-screen pages). */
-    void setThumbEnabled(boolean enabled) {
-        if (thumbEnabled == enabled) return;
-        thumbEnabled = enabled;
-        draggingThumb = false;
-        invalidate();
+        thumbPaint.setColor(0xD8FFFFFF);
+        trackPaint.setColor(0x30FFFFFF);
     }
 
     private float dp(float v) {
@@ -53,37 +42,27 @@ final class SleekScrollView extends ScrollView {
     }
 
     /**
-     * The single source of truth for thumb geometry, in view coordinates.
-     *
-     * @return {@code {trackTop, trackLength, thumbTop, thumbLength}}, or
-     *         {@code null} when the content fits and there is no bar.
+     * @return {@code {trackTop, trackLength, thumbTop, thumbLength}} in view
+     *         coordinates, or {@code null} when everything fits (no bar).
      */
     private float[] thumbMetrics() {
-        View child = getChildAt(0);
-        if (child == null) return null;
-        int padTop = getPaddingTop();
-        int padBottom = getPaddingBottom();
-        int extent = getHeight() - padTop - padBottom;
-        if (extent <= 0 || getWidth() <= 0) return null;
-        int content = child.getHeight();
-        int maxScroll = content - extent;
-        if (maxScroll <= 0) return null;
-
-        // Track inset a touch from the rounded popup edges.
-        float inset = dp(2);
-        float trackTop = padTop + inset;
-        float trackLen = extent - inset * 2f;
+        int extent = computeVerticalScrollExtent();
+        int range = computeVerticalScrollRange();
+        if (extent <= 0 || range <= extent || getHeight() <= 0) return null;
+        float inset = dp(3);
+        float trackTop = inset;
+        float trackLen = getHeight() - inset * 2f;
         if (trackLen < dp(MIN_THUMB_DP)) {
-            trackTop = padTop;
-            trackLen = extent;
+            trackTop = 0f;
+            trackLen = getHeight();
         }
-        // Length = visible fraction; grown to a touchable minimum.
-        float len = trackLen * (extent / (float) content);
+        float len = trackLen * (extent / (float) range);
         float minLen = dp(MIN_THUMB_DP);
         if (len < minLen) len = minLen;
         if (len > trackLen) len = trackLen;
-
-        float t = maxScroll == 0 ? 0f : getScrollY() / (float) maxScroll;
+        int maxOffset = range - extent;
+        float t = maxOffset <= 0 ? 0f
+            : computeVerticalScrollOffset() / (float) maxOffset;
         if (t < 0f) t = 0f;
         if (t > 1f) t = 1f;
         float top = trackTop + (trackLen - len) * t;
@@ -91,30 +70,9 @@ final class SleekScrollView extends ScrollView {
     }
 
     private boolean inBar(MotionEvent ev) {
-        return ev.getX() >= getWidth() - dp(BAR_HIT_DP);
-    }
-
-    private boolean childHooked;
-
-    @Override
-    protected void onLayout(boolean changed, int l, int t, int r, int b) {
-        super.onLayout(changed, l, t, r, b);
-        View child = getChildAt(0);
-        if (child != null && !childHooked) {
-            childHooked = true;
-            // Content height changes (profile rows added / enriched, Tor
-            // countries filled after popup show) must re-map the thumb even
-            // before the next scroll — otherwise the length/position is stale
-            // and looks fake.
-            child.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
-                @Override public void onLayoutChange(View v, int left, int top,
-                    int right, int bottom, int oldLeft, int oldTop,
-                    int oldRight, int oldBottom) {
-                    if (bottom - top != oldBottom - oldTop) invalidate();
-                }
-            });
-        }
-        invalidate();
+        // Generous grab zone on the right edge, but list rows keep their
+        // right-side padding so buttons never sit underneath it.
+        return ev.getX() >= getWidth() - dp(22);
     }
 
     @Override
@@ -130,55 +88,53 @@ final class SleekScrollView extends ScrollView {
     }
 
     @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        // Content height changes re-map the thumb immediately.
+        invalidate();
+    }
+
+    @Override
     protected void dispatchDraw(Canvas canvas) {
         super.dispatchDraw(canvas);
-        if (!thumbEnabled) return;
         float[] m = thumbMetrics();
         if (m == null) return;
-        float trackTop = m[0];
-        float trackLen = m[1];
-        float top = m[2];
-        float len = m[3];
-        float width = dp(4);
+        float width = dp(5);
         float right = getWidth() - dp(3);
-        canvas.drawRoundRect(right - width, trackTop, right, trackTop + trackLen,
+        canvas.drawRoundRect(right - width, m[0], right, m[0] + m[1],
             width / 2f, width / 2f, trackPaint);
-        canvas.drawRoundRect(right - width, top, right, top + len,
+        canvas.drawRoundRect(right - width, m[2], right, m[2] + m[3],
             width / 2f, width / 2f, thumbPaint);
     }
 
     private void scrollToThumbTop(float thumbTop, float[] m) {
-        View child = getChildAt(0);
-        if (child == null || m == null) return;
-        int extent = getHeight() - getPaddingTop() - getPaddingBottom();
-        if (extent <= 0) return;
-        int maxScroll = child.getHeight() - extent;
+        int extent = computeVerticalScrollExtent();
+        int range = computeVerticalScrollRange();
+        int maxOffset = range - extent;
         float travel = m[1] - m[3];
-        if (travel <= 0f || maxScroll <= 0) return;
+        if (travel <= 0f || maxOffset <= 0) return;
         float t = (thumbTop - m[0]) / travel;
         if (t < 0f) t = 0f;
         if (t > 1f) t = 1f;
-        scrollTo(getScrollX(), Math.round(t * maxScroll));
+        scrollTo(getScrollX(), Math.round(t * maxOffset));
     }
 
     @Override
     public boolean onInterceptTouchEvent(MotionEvent ev) {
-        if (thumbEnabled && ev.getActionMasked() == MotionEvent.ACTION_DOWN && inBar(ev)) {
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN && inBar(ev)) {
             float[] m = thumbMetrics();
             if (m != null) {
-                float top = m[2];
-                float len = m[3];
                 float y = ev.getY();
-                // On the thumb: grab at the touched point. On the empty track:
-                // centre the thumb under the finger, then keep dragging.
-                if (y >= top && y <= top + len) {
-                    dragGrab = y - top;
+                if (y >= m[2] && y <= m[2] + m[3]) {
+                    dragGrab = y - m[2];
                 } else {
-                    dragGrab = len / 2f;
+                    dragGrab = m[3] / 2f;
                     scrollToThumbTop(y - dragGrab, m);
                 }
                 draggingThumb = true;
-                if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+                if (getParent() != null) {
+                    getParent().requestDisallowInterceptTouchEvent(true);
+                }
                 return true;
             }
         }
@@ -197,7 +153,9 @@ final class SleekScrollView extends ScrollView {
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
                     draggingThumb = false;
-                    if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(false);
+                    if (getParent() != null) {
+                        getParent().requestDisallowInterceptTouchEvent(false);
+                    }
                     return true;
                 default:
                     return true;

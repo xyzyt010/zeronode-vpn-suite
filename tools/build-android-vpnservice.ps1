@@ -2,8 +2,8 @@ param(
     [ValidateSet("debug", "release")]
     [string]$Profile = "release",
     [switch]$SkipNative,
-    # Comma-separated ABIs to package. Default: arm64 only (matches Tor expert bundle).
-    [string]$Abis = "arm64-v8a",
+    # Comma-separated ABIs to package. Default: universal (all supported CPUs).
+    [string]$Abis = "arm64-v8a,armeabi-v7a,x86_64",
     # Map variant: 3d (default, current globe) or 2d (light flat map, no 3D data).
     [ValidateSet("3d", "2d")]
     [string]$MapVariant = "3d"
@@ -60,7 +60,6 @@ foreach ($abi in $requestedAbis) {
 
 $appRoot = Join-Path $root "apps\android-client"
 $assetsDir = Join-Path $appRoot "assets"
-$lyrebird = Join-Path $assetsDir "tor\pluggable_transports\lyrebird"
 $keystore = Join-Path $root "target\android-signing\zeronode-dev-release.keystore"
 # Map variant controls which globe assets ship. 2d is the light flat map:
 # vector land/ocean + country borders ship (borders/centroids); the nightmap
@@ -99,8 +98,9 @@ if ($is2d) {
         "res/drawable/ic_alias_garden.png"
     )
 }
-# Tor is inbuilt: libTor.so (8.38 MB) lives in jniLibs and geoip
-# (9.48 MB) in assets/tor/data. No separate download or setup.
+# Tor is inbuilt per ABI: jniLibs/<abi>/libTor.so + liblyrebird.so from the
+# official Tor expert bundles (16.0.3, hashes in release notes); geoip
+# (9.48 MB) is arch-independent in assets/tor/data. No download or setup.
 # geoip6 (15.25 MB) and countries_50m.geojson (2.94 MB) stay out (IPv4-only).
 # 2d also flips res/values/bools.xml map_2d -> true before compile.
 $boolsFile = Join-Path $appRoot "res\values\bools.xml"
@@ -112,9 +112,9 @@ if ($is2d) {
 }
 $requiredFiles = @($keystore, (Join-Path $appRoot "AndroidManifest.xml"))
 $requiredFiles += @($requiredEntries | ForEach-Object { Join-Path $appRoot $_ })
-if ($requestedAbis -contains "arm64-v8a") {
-    $requiredFiles += $lyrebird
-    $requiredFiles += Join-Path $appRoot "jniLibs\arm64-v8a\libTor.so"
+foreach ($abi in $requestedAbis) {
+    $requiredFiles += Join-Path $appRoot "jniLibs\$abi\libTor.so"
+    $requiredFiles += Join-Path $appRoot "jniLibs\$abi\liblyrebird.so"
 }
 foreach ($requiredFile in $requiredFiles) {
     if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
@@ -345,8 +345,8 @@ try {
         Write-Host "  + lib/$abi/libmain.so"
     }
 
-    # All jniLibs for requested ABIs (libmain.so already added; also Tor + OpenVPN)
-    # Tor is inbuilt: libTor.so is packaged from jniLibs/arm64-v8a.
+    # All jniLibs for requested ABIs (libmain.so already added; also Tor PTs)
+    # Tor is inbuilt per ABI: libTor.so + liblyrebird.so from jniLibs/<abi>.
     $jniRoot = Join-Path $appRoot "jniLibs"
     if (Test-Path $jniRoot) {
         foreach ($abi in $requestedAbis) {
@@ -359,11 +359,6 @@ try {
                 Write-Host "  + $entry"
             }
         }
-    }
-
-    if ($requestedAbis -contains "arm64-v8a") {
-        Add-ZipEntry -Zip $zip -SourcePath $lyrebird -EntryName "lib/arm64-v8a/liblyrebird.so"
-        Write-Host "  + lib/arm64-v8a/liblyrebird.so"
     }
 } finally {
     $zip.Dispose()
@@ -406,10 +401,8 @@ try {
     $wantList = @("classes.dex", "AndroidManifest.xml", "resources.arsc") + $requiredEntries
     foreach ($abi in $requestedAbis) {
         $wantList += "lib/$abi/libmain.so"
-    }
-    if ($requestedAbis -contains "arm64-v8a") {
-        $wantList += "lib/arm64-v8a/libTor.so"
-        $wantList += "lib/arm64-v8a/liblyrebird.so"
+        $wantList += "lib/$abi/libTor.so"
+        $wantList += "lib/$abi/liblyrebird.so"
     }
     foreach ($want in $wantList) {
         if ($names -notcontains $want -or $audit.GetEntry($want).Length -eq 0) {

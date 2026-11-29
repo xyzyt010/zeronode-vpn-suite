@@ -704,7 +704,6 @@ public final class MainActivity extends Activity {
         rootFrame.setBackgroundColor(Color.BLACK);
 
         SleekScrollView scroll = new SleekScrollView(this);
-        scroll.setThumbEnabled(false); // full-screen page — no floating scrollbar
         scroll.setFillViewport(true);
         scroll.setBackgroundColor(Color.BLACK);
         try {
@@ -1047,7 +1046,7 @@ public final class MainActivity extends Activity {
         torLayersOverlay.setVisibility(View.GONE);
         torLayersOverlay.setAlpha(1f);
         FrameLayout.LayoutParams layersLp = new FrameLayout.LayoutParams(
-            dp(232), dp(56),
+            dp(264), dp(64),
             Gravity.TOP | Gravity.CENTER_HORIZONTAL
         );
         layersLp.topMargin = statusBarInsetPx() + dp(68);
@@ -2128,6 +2127,8 @@ public final class MainActivity extends Activity {
 
         final LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
+        // Clear the scrollbar grab zone so Edit/Delete stay tappable.
+        items.setPadding(0, 0, dp(20), 0);
 
         // Show at most five saved connections at a time; the rest scroll.
         int rowH = ProfileStore.showsEndpointIp(kind) ? dp(56) : dp(46);
@@ -2719,7 +2720,7 @@ public final class MainActivity extends Activity {
     private void fillTorBody() {
         // The protocol tab already carries the Tor mark and label, so the body
         // starts straight at the exit-country control.
-        if (!TorBundle.isArm64Device() || !TorBundle.libTorPresent(this)) {
+        if (!TorBundle.isTorSupported() || !TorBundle.libTorPresent(this)) {
             protocolBody.addView(muted(getString(R.string.tor_arm64_only)), mw());
         }
         TextView torHint = muted(torSocksUp
@@ -2787,12 +2788,14 @@ public final class MainActivity extends Activity {
         boolean connectingTor = connecting && isTor;
         boolean show = isTor && (connectingTor || (torSocksUp && !vpnActive));
         if (!show) {
-            if (torLayersOverlay.getVisibility() == View.VISIBLE) {
-                // Disappear after fulfilled: hold a brief 100% fill, then fade.
-                // Idle hides instantly (no fade needed).
+            if (torLayersOverlay.getVisibility() == View.VISIBLE && !torLayersFaded) {
+                torLayersFaded = true;
                 if (vpnActive) {
+                    // Connection fulfilled: brief full fill, then fade away once.
+                    torLayersOverlay.setProgress(1f,
+                        publicIp != null ? publicIp : "");
                     final View overlay = torLayersOverlay;
-                    overlay.animate().alpha(0f).setDuration(550)
+                    overlay.animate().alpha(0f).setStartDelay(650).setDuration(550)
                         .setInterpolator(new AccelerateDecelerateInterpolator())
                         .withEndAction(new Runnable() {
                             @Override public void run() {
@@ -2803,11 +2806,12 @@ public final class MainActivity extends Activity {
                 } else {
                     torLayersOverlay.animate().cancel();
                     torLayersOverlay.setVisibility(View.GONE);
+                    torLayersFaded = false;
                 }
             }
-            torLayersFaded = false;
             return;
         }
+        torLayersFaded = false;
         if (torLayersOverlay.getVisibility() != View.VISIBLE) {
             torLayersOverlay.animate().cancel();
             torLayersOverlay.setVisibility(View.VISIBLE);
@@ -2816,13 +2820,14 @@ public final class MainActivity extends Activity {
         }
         float p;
         if (lastTorBootPct >= 0 && lastTorBootPct < 100) {
-            p = lastTorBootPct / 100f;
-            // Bootstrap 0-99 fills the line smoothly from a small start.
-            p = 0.08f + (0.92f * p);
+            // Bootstrap 0-99 fills the line smoothly from a small start;
+            // Entry lights immediately, Middle near the halfway point,
+            // Exit as bootstrap completes.
+            p = 0.08f + (0.92f * (lastTorBootPct / 100f));
         } else if (lastTorBootPct >= 100) {
             p = 1f;
         } else {
-            p = targetProgress;
+            p = Math.max(targetProgress, torSocksUp ? 0.35f : 0f);
         }
         String ip = publicIp != null && publicIp.length() > 0 ? publicIp : "";
         torLayersOverlay.setProgress(p, ip);
@@ -2852,7 +2857,9 @@ public final class MainActivity extends Activity {
             @Override public void onClick(View view) {
                 LinearLayout choices = new LinearLayout(MainActivity.this);
                 choices.setOrientation(LinearLayout.VERTICAL);
-                choices.setPadding(dp(6), dp(6), dp(6), dp(6));
+                // Right padding clears the scrollbar's grab zone so rows and
+                // the tick never sit under the thumb.
+                choices.setPadding(dp(6), dp(6), dp(22), dp(6));
                 GradientDrawable listBg = squircle(dp(10), 0xF012151A);
                 listBg.setStroke(dp(1), 0x33A855F7);
                 SleekScrollView list = new SleekScrollView(MainActivity.this);
@@ -3361,7 +3368,6 @@ public final class MainActivity extends Activity {
         appProtectList = new LinearLayout(this);
         appProtectList.setOrientation(LinearLayout.VERTICAL);
         SleekScrollView scroller = new SleekScrollView(this);
-        scroller.setThumbEnabled(false); // full-screen page — no floating scrollbar
         scroller.setFillViewport(true);
         scroller.addView(appProtectList, mw());
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
@@ -3754,7 +3760,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connectTorFull() {
-        if (!TorBundle.isArm64Device()) {
+        if (!TorBundle.isTorSupported() || !TorBundle.libTorPresent(this)) {
             setNotice(getString(R.string.tor_arm64_only));
             return;
         }

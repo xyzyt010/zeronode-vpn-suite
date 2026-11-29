@@ -42,11 +42,11 @@ import java.util.Map;
 public final class GlobeView extends View {
     public static volatile boolean FORCE_2D;
     /** 2D (light) map: equirectangular, land light grey, ocean dark, borders light. */
-    static final int MAP_OCEAN = 0xFF0D1219;
-    static final int MAP_LAND = 0xFFAEB5BE;
-    static final int MAP_BORDER = 0xFFE8EAED;
-    static final int MAP_GRID = 0xFF1C2532;
-    static final int MAP_EQ = 0xFF2A3545;
+    static final int MAP_OCEAN = 0xFF0E1726;
+    static final int MAP_LAND = 0xFFC2CBD7;
+    static final int MAP_BORDER = 0xFFF4F7FA;
+    static final int MAP_GRID = 0xFF22314A;
+    static final int MAP_EQ = 0xFF34506E;
     private static final int BODY = 0xFF121416;
     private static final int BORDER = 0x8CD8DDE3; // green * ~0.55
     private static final int RIM = 0x40FFFFFF;
@@ -88,6 +88,11 @@ public final class GlobeView extends View {
     private float mapVelLat;
     private float[][] latLonRings;
     private boolean latLonReady;
+    private float[] ringMinLat, ringMaxLat, ringAvgLon, ringLonSpan;
+    private float[] unwScratch = new float[4096];
+    private long lastTapMs;
+    private float lastTapX, lastTapY;
+    private static final float MAP_CACHE_SCALE = 0.75f;
     private final Paint oceanPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint landPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -994,11 +999,16 @@ public final class GlobeView extends View {
         if (latLonReady && latLonRings != null) return;
         if (!bordersReady || rings.length == 0) return;
         float[][] out = new float[rings.length][];
+        ringMinLat = new float[rings.length];
+        ringMaxLat = new float[rings.length];
+        ringAvgLon = new float[rings.length];
+        ringLonSpan = new float[rings.length];
         for (int ri = 0; ri < rings.length; ri++) {
             float[] xyz = rings[ri];
             if (xyz == null) continue;
             int n = xyz.length / 3;
             float[] ll = new float[n * 2];
+            float minLat = 90f, maxLat = -90f;
             for (int i = 0; i < n; i++) {
                 double x = xyz[i * 3], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
                 double r = Math.sqrt(x * x + y * y + z * z);
@@ -1011,7 +1021,26 @@ public final class GlobeView extends View {
                 else lon = (float) (Math.toDegrees(Math.atan2(z, -x)) - 180.0);
                 ll[i * 2] = lat;
                 ll[i * 2 + 1] = lon;
+                if (lat < minLat) minLat = lat;
+                if (lat > maxLat) maxLat = lat;
             }
+            // Unwrapped average longitude + span for viewport culling.
+            float run = ll[1];
+            float minU = run, maxU = run;
+            double sum = run;
+            for (int i = 1; i < n; i++) {
+                float d = ll[i * 2 + 1] - ll[(i - 1) * 2 + 1];
+                while (d > 180f) d -= 360f;
+                while (d < -180f) d += 360f;
+                run += d;
+                sum += run;
+                if (run < minU) minU = run;
+                if (run > maxU) maxU = run;
+            }
+            ringMinLat[ri] = minLat;
+            ringMaxLat[ri] = maxLat;
+            ringAvgLon[ri] = (float) (sum / Math.max(1, n));
+            ringLonSpan[ri] = maxU - minU;
             out[ri] = ll;
         }
         latLonRings = out;
@@ -1020,8 +1049,8 @@ public final class GlobeView extends View {
     }
 
     private void ensureMapCache(int w, int h) {
-        int cw = Math.max(1, Math.round(w * CACHE_SCALE));
-        int ch = Math.max(1, Math.round(h * CACHE_SCALE));
+        int cw = Math.max(1, Math.round(w * MAP_CACHE_SCALE));
+        int ch = Math.max(1, Math.round(h * MAP_CACHE_SCALE));
         boolean camChanged = Float.isNaN(cacheMapLon)
             || Math.abs(cacheMapLon - mapCenterLon) > 0.05f
             || Math.abs(cacheMapLat - mapCenterLat) > 0.05f
@@ -1054,27 +1083,37 @@ public final class GlobeView extends View {
         float cy = h * 0.5f;
         float scale = (w / 360f) * zoom;
         if (scale <= 0) return;
+        float lonHalf = 180f / zoom;
+        float latHalf = (h * 0.5f) / scale;
+        mapBorderPaint.setStrokeWidth(clamp(0.85f + zoom * 0.22f, 1f, 2.4f));
         // Faint graticule (15 deg) with a slightly brighter equator.
-        for (int lon = -180; lon <= 180; lon += 15) {
+        float lonStart = (float) (Math.floor((mapCenterLon - lonHalf) / 15.0) * 15.0);
+        for (float lon = lonStart; lon <= mapCenterLon + lonHalf; lon += 15f) {
             float dl = normLon(lon - mapCenterLon);
             float x = cx + dl * scale;
-            if (x < -4 || x > w + 4) continue;
             canvas.drawLine(x, 0, x, h, gridPaint);
         }
-        for (int lat = -75; lat <= 75; lat += 15) {
+        float latStart = Math.max(-75f, (float) (Math.floor((mapCenterLat - latHalf) / 15.0) * 15.0));
+        for (float lat = latStart; lat <= Math.min(75f, mapCenterLat + latHalf); lat += 15f) {
             float y = cy - (lat - mapCenterLat) * scale;
-            if (y < -4 || y > h + 4) continue;
-            canvas.drawLine(0, y, w, y, lat == 0 ? eqPaint : gridPaint);
+            canvas.drawLine(0, y, w, y, lat == 0f ? eqPaint : gridPaint);
         }
         buildLatLonIfNeeded();
         if (latLonRings == null) return;
-        float[] unw = new float[4096];
         for (int ri = 0; ri < latLonRings.length; ri++) {
             float[] ll = latLonRings[ri];
             if (ll == null) continue;
             int n = ll.length / 2;
             if (n < 2) continue;
-            if (unw.length < n) unw = new float[n];
+            // Viewport culling: skip rings entirely off-screen.
+            if (ringMaxLat != null) {
+                if (ringMaxLat[ri] < mapCenterLat - latHalf - 6f
+                    || ringMinLat[ri] > mapCenterLat + latHalf + 6f) {
+                    continue;
+                }
+            }
+            if (unwScratch.length < n) unwScratch = new float[n];
+            float[] unw = unwScratch;
             unw[0] = ll[1];
             for (int i = 1; i < n; i++) {
                 float d = ll[i * 2 + 1] - ll[(i - 1) * 2 + 1];
@@ -1082,10 +1121,13 @@ public final class GlobeView extends View {
                 while (d < -180f) d += 360f;
                 unw[i] = unw[i - 1] + d;
             }
-            float sum = 0;
-            for (int i = 0; i < n; i++) sum += unw[i];
-            float avg = sum / n;
+            float avg = ringAvgLon != null ? ringAvgLon[ri] : unw[0];
+            float span = ringLonSpan != null ? ringLonSpan[ri] : 0f;
             float k = Math.round((mapCenterLon - avg) / 360f);
+            float ringCenter = avg + k * 360f;
+            if (Math.abs(ringCenter - mapCenterLon) > lonHalf + span * 0.5f + 6f) {
+                continue;
+            }
             mapPath.rewind();
             boolean started = false;
             for (int i = 0; i < n; i++) {
@@ -1409,6 +1451,20 @@ public final class GlobeView extends View {
                 lastX = event.getX();
                 lastY = event.getY();
                 lastMoveMs = SystemClock.uptimeMillis();
+                if (use2dFallback) {
+                    long nowMs = lastMoveMs;
+                    float tdx = event.getX() - lastTapX;
+                    float tdy = event.getY() - lastTapY;
+                    if (nowMs - lastTapMs < 320
+                        && tdx * tdx + tdy * tdy < dpTapSlop()) {
+                        doubleTapZoom2d(event.getX(), event.getY());
+                        lastTapMs = 0;
+                    } else {
+                        lastTapMs = nowMs;
+                        lastTapX = event.getX();
+                        lastTapY = event.getY();
+                    }
+                }
                 getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
             case MotionEvent.ACTION_MOVE: {
@@ -1420,8 +1476,12 @@ public final class GlobeView extends View {
                 if (use2dFallback) {
                     float scale = (getWidth() / 360f) * Math.max(0.7f, zoom);
                     if (scale <= 0) scale = 1f;
+                    // Google-Maps drag: content follows the finger on both
+                    // axes. Longitude already followed; latitude was inverted
+                    // (finger up pushed content down) — fixed: finger up now
+                    // moves the content up, finger down moves it down.
                     float mlon = -dx / scale;
-                    float mlat = -dy / scale;
+                    float mlat = dy / scale;
                     mapCenterLon = normLon(mapCenterLon + mlon);
                     mapCenterLat = clamp(mapCenterLat + mlat, -80f, 80f);
                     float instLon = mlon / dt;
@@ -1459,6 +1519,35 @@ public final class GlobeView extends View {
                 return true;
         }
         return scaleHandled || super.onTouchEvent(event);
+    }
+
+    private float dpTapSlop() {
+        float d = density();
+        return (48f * d) * (48f * d);
+    }
+
+    /** Double-tap zooms in around the tapped point (Google-Maps style). */
+    private void doubleTapZoom2d(float fx, float fy) {
+        float w = getWidth();
+        float h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        float scale = (w / 360f) * Math.max(0.7f, zoom);
+        if (scale <= 0) return;
+        float tapLon = mapCenterLon + (fx - w * 0.5f) / scale;
+        float tapLat = mapCenterLat - (fy - h * 0.5f) / scale;
+        float newZoom = clamp(zoom * 1.7f, MIN_ZOOM, MAX_ZOOM);
+        float newScale = (w / 360f) * newZoom;
+        panStartY = mapCenterLon;
+        panStartX = mapCenterLat;
+        panStartZoom = zoom;
+        panTargetY = tapLon - (fx - w * 0.5f) / newScale;
+        panTargetX = clamp(tapLat + (fy - h * 0.5f) / newScale, -80f, 80f);
+        panTargetZoom = newZoom;
+        panStartMs = SystemClock.uptimeMillis();
+        panActive = true;
+        mapVelLon = 0;
+        mapVelLat = 0;
+        requestAnim();
     }
 
     private static float easeInOutCubic(float t) {

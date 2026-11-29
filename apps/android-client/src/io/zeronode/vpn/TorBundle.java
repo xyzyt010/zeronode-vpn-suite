@@ -36,83 +36,14 @@ import java.nio.charset.StandardCharsets;
 final class TorBundle {
     private TorBundle() {}
 
-    // Mirror of the on-demand Tor bundle URL. Change this single constant to
-    // point at a small static file host serving a zip of libTor.so + geoip +
-    // lyrebird + pt_config.json. The base APK ships WITHOUT libTor.so /
-    // geoip (removed from build-android-vpnservice.ps1) so the resident set
-    // for WireGuard/Outline stays <150 MB. On first Tor tap we
-    // download-once into filesDir/tor/; subsequent taps reuse the cache.
-    // Play Feature Delivery can replace downloadTorBundleUrl() 1:1.
-    private static String downloadTorBundleUrl() {
-        return "https://github.com/xyzyt010/zeronode-vpn-suite/releases/download/tor-bundle-arm64-v1/tor-bundle-arm64.zip";
-    }
-
-    private static void downloadTorBundleIfNeeded(Context ctx) throws IOException {
-        File root = home(ctx);
-        File data = new File(root, "data");
-        File dlMarker = new File(root, ".tor-downloaded");
-        File libTor = new File(nativeLibDir(ctx), "libTor.so");
-        File localLib = new File(root, "libTor.so");
-        if (dlMarker.exists()) return;
-        // Fast path: previously bundled build had libTor in jniLibs.
-        if (libTor.isFile()) {
-            if (data.exists() && new File(data, "geoip").isFile()) {
-                try { new File(dlMarker.getAbsolutePath()).createNewFile(); } catch (Exception ignored) {}
-                return;
-            }
-        }
-        if (localLib.isFile() && new File(data, "geoip").isFile()) {
-            try { new File(dlMarker.getAbsolutePath()).createNewFile(); } catch (Exception ignored) {}
-            return;
-        }
-        // On-demand: fetch tor-bundle zip once (first Tor Connect only).
-        // Base APK (0.4.23+) ships WITHOUT libTor.so/geoip so WireGuard/
-        // Outline resident set stays <150 MB; Tor users pay one download.
-        String urlStr = downloadTorBundleUrl();
-        if (urlStr == null || urlStr.isEmpty()) {
-            throw new IOException("Tor bundle not bundled and no URL configured");
-        }
-        if (!root.exists()) root.mkdirs();
-        if (!data.exists()) data.mkdirs();
-        java.net.URL url = new java.net.URL(urlStr);
-        java.net.HttpURLConnection conn = (java.net.HttpURLConnection) url.openConnection();
-        conn.setConnectTimeout(15000);
-        conn.setReadTimeout(30000);
-        conn.setInstanceFollowRedirects(true);
-        conn.connect();
-        if (conn.getResponseCode() != 200) {
-            throw new IOException("Tor bundle download failed: HTTP " + conn.getResponseCode());
-        }
-        File zipFile = new File(root, "tor-bundle.zip");
-        try (InputStream in = conn.getInputStream();
-             OutputStream out = new FileOutputStream(zipFile)) {
-            byte[] buf = new byte[8192];
-            int n;
-            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-            out.flush();
-        } finally { conn.disconnect(); }
-        // Unzip: libTor.so -> root/, geoip -> data/
-        try (java.util.zip.ZipInputStream zis =
-                 new java.util.zip.ZipInputStream(new FileInputStream(zipFile))) {
-            java.util.zip.ZipEntry entry;
-            while ((entry = zis.getNextEntry()) != null) {
-                String name = entry.getName().replace('\\', '/');
-                String tail = name.contains("/")
-                    ? name.substring(name.lastIndexOf('/') + 1) : name;
-                File dest = tail.equals("geoip") ? new File(data, "geoip")
-                    : new File(root, tail);
-                if (!dest.getParentFile().exists()) dest.getParentFile().mkdirs();
-                try (OutputStream out = new FileOutputStream(dest)) {
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = zis.read(buf)) > 0) out.write(buf, 0, n);
-                }
-            }
-        } finally {
-            zipFile.delete();
-            try { new File(dlMarker.getAbsolutePath()).createNewFile(); } catch (Exception ignored) {}
-        }
-        setExecutable(localLib);
+    /**
+     * Tor is inbuilt: libTor.so + liblyrebird.so ship per ABI in jniLibs and
+     * geoip ships in assets. Nothing is ever downloaded. The legacy 0.4.23-
+     * 0.4.26 split downloaded an arm64-only zip, which failed on other CPUs;
+     * that path is deliberately gone.
+     */
+    private static void downloadTorBundleIfNeeded(Context ctx) {
+        // No-op — kept as a method so call sites stay stable.
     }
 
     static File home(Context context) {
@@ -124,10 +55,29 @@ final class TorBundle {
     }
 
     static boolean isArm64Device() {
+        return isTorSupported();
+    }
+
+    /** ABIs with a bundled Tor expert binary (per-ABI jniLibs packaging). */
+    private static final String[] TOR_ABIS = {"arm64-v8a", "armeabi-v7a", "x86_64"};
+
+    static boolean isTorSupported() {
         for (String abi : android.os.Build.SUPPORTED_ABIS) {
-            if ("arm64-v8a".equals(abi)) return true;
+            for (String supported : TOR_ABIS) {
+                if (supported.equals(abi)) return true;
+            }
         }
         return false;
+    }
+
+    /** The device ABI Tor will run as, or "" when unsupported. */
+    static String torAbi() {
+        for (String abi : android.os.Build.SUPPORTED_ABIS) {
+            for (String supported : TOR_ABIS) {
+                if (supported.equals(abi)) return abi;
+            }
+        }
+        return "";
     }
 
     static boolean libTorPresent(Context context) {
@@ -210,10 +160,11 @@ final class TorBundle {
         }
         copyAsset(am, "tor/data/torrc-defaults", new File(data, "torrc-defaults"));
         prepareLyrebird(context, pts);
-        copyAsset(am, "tor/pluggable_transports/conjure-client", new File(pts, "conjure-client"));
+        // No conjure-client: torrc only registers the lyrebird transports
+        // (obfs4/Snowflake/...), so the 13-15 MB conjure binary was dead
+        // weight in every APK. It is no longer packaged.
         copyAsset(am, "tor/pluggable_transports/pt_config.json", new File(pts, "pt_config.json"));
 
-        setExecutable(new File(pts, "conjure-client"));
         return root;
     }
 

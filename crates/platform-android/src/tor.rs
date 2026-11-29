@@ -144,24 +144,23 @@ pub fn prepare_tor_home(tor_home: &Path, native_lib_dir: &Path) -> Result<PathBu
     fs::create_dir_all(tor_home.join("data")).context("create tor data dir")?;
     let bundled = native_lib_dir.join("libTor.so");
     let local = tor_home.join("libTor.so");
-    if !bundled.exists() && !local.exists() {
+    // Execute the bundled binary directly from nativeLibraryDir: it is the
+    // one location Android 10+ (W^X) allows an app to exec from, and the
+    // per-ABI packaging guarantees its ELF matches this device. A stale
+    // files-dir copy (older builds copied it there) must never shadow it —
+    // a wrong-arch or blocked copy is exactly the "OS error" users saw.
+    let lib_tor = if bundled.exists() {
+        bundled
+    } else if local.exists() {
+        local
+    } else {
         bail!(
-            "libTor.so not found in {} or {}. Use the downloadable tor-bundle (first Tor tap downloads it) or install the arm64-v8a Tor bundle.",
+            "libTor.so not found in {} or {}. This device's CPU is not covered by the bundled Tor binaries (arm64-v8a, armeabi-v7a, x86_64).",
             tor_home.display(),
             native_lib_dir.display()
         );
-    }
-    // Copy bundled -> tor_home copy: exec from nativeLibraryDir is denied
-    // on many Android 10+ builds (noexec). The private copy is executable.
-    if bundled.exists() {
-        let need_copy = !local.exists() || fs::metadata(&local).ok().map(|m| m.len())
-            != fs::metadata(&bundled).ok().map(|m| m.len());
-        if need_copy {
-            fs::copy(&bundled, &local).context("copy libTor.so to tor home")?;
-        }
-    }
-    let lib_tor = local;
-    // Mark executable best-effort (may already be).
+    };
+    // Mark executable best-effort (extracted native libs already are).
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

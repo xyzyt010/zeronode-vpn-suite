@@ -40,7 +40,7 @@ $manifest = & (Join-Path $buildTools.FullName "aapt.exe") dump xmltree $ApkPath 
 if ($LASTEXITCODE -ne 0) { throw "aapt manifest dump failed" }
 
 foreach ($pattern in @(
-    "package: name='io.zeronode.vpn' versionCode='429' versionName='0.4.29'",
+    "package: name='io.zeronode.vpn' versionCode='430' versionName='0.4.30'",
     "sdkVersion:'29'",
     "targetSdkVersion:'34'"
 )) {
@@ -59,8 +59,8 @@ foreach ($pattern in @(
     }
 }
 
-if (-not ($badging -match "^native-code: 'arm64-v8a'\s*$")) {
-    throw "Expected an arm64-v8a-only APK"
+if (-not ($badging -match "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'")) {
+    throw "Expected a universal APK (arm64-v8a, armeabi-v7a, x86_64)"
 }
 
 $manifestText = $manifest -join "`n"
@@ -121,13 +121,15 @@ if ($LASTEXITCODE -ne 0 -or -not ($weatherXml -match 'E: adaptive-icon\b')) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $ApkPath).Path)
 try {
+    $verifiedAbis = [ordered]@{
+        "arm64-v8a"   = @{ elfClass = 2; machine = 0xb7 }
+        "armeabi-v7a" = @{ elfClass = 1; machine = 0x28 }
+        "x86_64"      = @{ elfClass = 2; machine = 0x3e }
+    }
     $baseEntries = @(
         "AndroidManifest.xml",
         "resources.arsc",
         "classes.dex",
-        "lib/arm64-v8a/libmain.so",
-        "lib/arm64-v8a/libTor.so",
-        "lib/arm64-v8a/liblyrebird.so",
         "assets/tor/data/geoip",
         "assets/tor/data/torrc-defaults",
         "assets/tor/pluggable_transports/pt_config.json",
@@ -141,19 +143,23 @@ try {
         "res/drawable/ic_alias_zeronode_foreground.xml",
         "res/drawable/ic_alias_garden.png"
     )
-    if ($MapVariant -eq "3d") {
-        $requiredApkEntries = $baseEntries + @(
-            "assets/globe/2k_earth_nightmap.jpg",
-            "assets/globe/2k_earth_clouds.jpg"
-        )
-    } else {
-        $requiredApkEntries = $baseEntries
+    foreach ($abi in $verifiedAbis.Keys) {
+        $requiredApkEntries = @()
+        $requiredApkEntries += @($baseEntries | ForEach-Object { $_ })
+        $requiredApkEntries += @("lib/$abi/libmain.so", "lib/$abi/libTor.so", "lib/$abi/liblyrebird.so")
+        foreach ($entryName in $requiredApkEntries) {
+            $entries = @($archive.Entries | Where-Object { $_.FullName -ceq $entryName })
+            if ($entries.Count -ne 1 -or $entries[0].Length -eq 0) {
+                throw "Required APK entry missing, duplicate, or empty: $entryName"
+            }
+        }
     }
-    # Tor is inbuilt (libTor.so + geoip in the APK). No download needed.
-    foreach ($entryName in $requiredApkEntries) {
-        $entries = @($archive.Entries | Where-Object { $_.FullName -ceq $entryName })
-        if ($entries.Count -ne 1 -or $entries[0].Length -eq 0) {
-            throw "Required APK entry missing, duplicate, or empty: $entryName"
+    if ($MapVariant -eq "3d") {
+        foreach ($extraEntry in @("assets/globe/2k_earth_nightmap.jpg", "assets/globe/2k_earth_clouds.jpg")) {
+            $entries = @($archive.Entries | Where-Object { $_.FullName -ceq $extraEntry })
+            if ($entries.Count -ne 1 -or $entries[0].Length -eq 0) {
+                throw "3d APK entry missing or empty: $extraEntry"
+            }
         }
     }
     if ($MapVariant -eq "2d") {
@@ -176,22 +182,30 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $ApkPath).Path, (Resolve-Path $inspectDir).Path)
 
 $nativeLibraries = @(Get-ChildItem -LiteralPath (Join-Path $inspectDir "lib") -Recurse -Filter libmain.so)
-if ($nativeLibraries.Count -ne 1 -or $nativeLibraries[0].Directory.Name -ne "arm64-v8a") {
-    throw "Expected exactly one arm64-v8a libmain.so"
+if ($nativeLibraries.Count -ne 3) {
+    throw "Expected one libmain.so for each of 3 ABIs; found $($nativeLibraries.Count)"
 }
-foreach ($name in @("libmain.so", "libTor.so", "liblyrebird.so")) {
-    $libraryPath = Join-Path $inspectDir "lib\arm64-v8a\$name"
-    $header = New-Object byte[] 20
-    $stream = [System.IO.File]::OpenRead($libraryPath)
-    try {
-        $count = $stream.Read($header, 0, $header.Length)
-    } finally {
-        $stream.Dispose()
-    }
-    if ($count -ne 20 -or $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or
-        $header[2] -ne 0x4c -or $header[3] -ne 0x46 -or $header[4] -ne 2 -or
-        $header[5] -ne 1 -or $header[18] -ne 0xb7 -or $header[19] -ne 0) {
-        throw "Expected an ELF64 AArch64 binary: $libraryPath"
+foreach ($abi in $verifiedAbis.Keys) {
+    $expect = $verifiedAbis[$abi]
+    foreach ($name in @("libmain.so", "libTor.so", "liblyrebird.so")) {
+        $libraryPath = Join-Path $inspectDir "lib\$abi\$name"
+        if (-not (Test-Path -LiteralPath $libraryPath)) {
+            throw "Missing native library: $libraryPath"
+        }
+        $header = New-Object byte[] 20
+        $stream = [System.IO.File]::OpenRead($libraryPath)
+        try {
+            $count = $stream.Read($header, 0, $header.Length)
+        } finally {
+            $stream.Dispose()
+        }
+        $machine = $header[18] + ($header[19] * 256)
+        if ($count -ne 20 -or $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or
+            $header[2] -ne 0x4c -or $header[3] -ne 0x46 -or
+            $header[4] -ne $expect.elfClass -or $header[5] -ne 1 -or
+            $machine -ne $expect.machine) {
+            throw "Wrong ELF class/machine for $abi/$name (class=$($header[4]) machine=$machine)"
+        }
     }
 }
 
@@ -219,4 +233,4 @@ foreach ($library in $nativeLibraries) {
     }
 }
 
-Write-Host "Android APK verification passed: signature, version, VpnService, launcher aliases, weather + ZeroNode adaptive icons, required assets, arm64 Tor/Lyrebird, and Rust JNI symbols."
+Write-Host "Android APK verification passed: signature, version, VpnService, launcher aliases, weather + ZeroNode adaptive icons, required assets, 3-ABI Tor/Lyrebird (arm64/ARMv7/x86_64), and Rust JNI symbols."
