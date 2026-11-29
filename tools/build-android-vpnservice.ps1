@@ -2,8 +2,12 @@ param(
     [ValidateSet("debug", "release")]
     [string]$Profile = "release",
     [switch]$SkipNative,
-    # Comma-separated ABIs to package. Default: universal (all supported CPUs).
-    [string]$Abis = "arm64-v8a,armeabi-v7a,x86_64",
+    # Comma-separated ABIs to package. Default: arm64-v8a only — every
+    # modern Android phone (Snapdragon/Exynos/Tensor/Dimensity 2019+). This
+    # keeps the inbuilt Tor payload at ~1x instead of 3x (~78 MB raw), which
+    # is what inflated the universal APK to ~44 MB. Add "armeabi-v7a" here
+    # only if you must support pre-2019 32-bit budget phones.
+    [string]$Abis = "arm64-v8a",
     # Map variant: 3d (default, current globe) or 2d (light flat map, no 3D data).
     [ValidateSet("3d", "2d")]
     [string]$MapVariant = "3d"

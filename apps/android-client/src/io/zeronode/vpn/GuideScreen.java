@@ -50,6 +50,8 @@ final class GuideScreen {
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
         scroller.setVerticalScrollBarEnabled(false);
+        // Full page, not a component: no scrollbar.
+        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, a.dp(8), 0, a.dp(24));

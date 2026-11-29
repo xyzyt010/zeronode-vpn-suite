@@ -61,6 +61,13 @@ public final class GlobeView extends View {
     private static final float MIN_ZOOM = 0.70f;
     /** Maximum camera zoom — Refresh IP always flies here. */
     public static final float MAX_ZOOM = 7.2f;
+    /**
+     * 2D flat map limits. Zooming out below ~1.1 left huge dark margins
+     * ("vast blackness"), so the floor is raised; the ceiling is lifted a
+     * little for closer inspection of small countries.
+     */
+    private static final float MAP_MIN_ZOOM = 1.10f;
+    private static final float MAP_MAX_ZOOM = 9.0f;
     /** Matches Windows COUNTRY_FOCUS_ZOOM for city-level focus. */
     private static final float COUNTRY_FOCUS_ZOOM = 2.55f;
     private static final float CITY_FOCUS_ZOOM = 2.85f;
@@ -152,6 +159,8 @@ public final class GlobeView extends View {
     private boolean scaling;
     private float focusX;
     private float focusY;
+    /** When set, the map ignores touch pan/zoom and only auto-moves. */
+    private boolean touchLocked;
     private Context lastContext;
     private volatile boolean renderGlobeIdle = true;
 
@@ -194,6 +203,31 @@ public final class GlobeView extends View {
     public GlobeView(Context context, AttributeSet attrs) {
         super(context, attrs);
         init(context);
+    }
+
+    /** Locked map: touch pan/pinch is ignored; automatic fly-to still works. */
+    public void setTouchLocked(boolean locked) {
+        touchLocked = locked;
+        if (locked) {
+            dragging = false;
+            scaling = false;
+            velX = 0;
+            velY = 0;
+            mapVelLon = 0;
+            mapVelLat = 0;
+        }
+    }
+
+    public boolean isTouchLocked() {
+        return touchLocked;
+    }
+
+    private float minZoom() {
+        return use2dFallback ? MAP_MIN_ZOOM : MIN_ZOOM;
+    }
+
+    private float maxZoom() {
+        return use2dFallback ? MAP_MAX_ZOOM : MAX_ZOOM;
     }
 
     private void init(Context context) {
@@ -285,19 +319,32 @@ public final class GlobeView extends View {
                     panActive = false;
                     velX = 0;
                     velY = 0;
+                    mapVelLon = 0;
+                    mapVelLat = 0;
                     focusX = d.getFocusX();
                     focusY = d.getFocusY();
+                    // Seed the pan anchor at the pinch focus so the first
+                    // single-finger move after the pinch cannot jump.
+                    lastX = focusX;
+                    lastY = focusY;
+                    lastMoveMs = SystemClock.uptimeMillis();
                     return true;
                 }
 
                 @Override
                 public boolean onScale(ScaleGestureDetector d) {
                     float factor = d.getScaleFactor();
-                    // Slightly dampen for control
-                    factor = 1f + (factor - 1f) * 1.15f;
-                    zoom = clamp(zoom * factor, MIN_ZOOM, MAX_ZOOM);
+                    // Slightly dampen for control.
+                    factor = 1f + (factor - 1f) * (use2dFallback ? 1.10f : 1.15f);
                     focusX = d.getFocusX();
                     focusY = d.getFocusY();
+                    if (use2dFallback) {
+                        // Zoom around the pinch point so the map does not lurch
+                        // when it reaches the zoom ceiling.
+                        applyScale2d(factor, focusX, focusY);
+                    } else {
+                        zoom = clamp(zoom * factor, minZoom(), maxZoom());
+                    }
                     requestAnim();
                     return true;
                 }
@@ -305,6 +352,8 @@ public final class GlobeView extends View {
                 @Override
                 public void onScaleEnd(ScaleGestureDetector d) {
                     scaling = false;
+                    mapVelLon = 0;
+                    mapVelLat = 0;
                 }
             });
 
@@ -673,8 +722,8 @@ public final class GlobeView extends View {
             float dy = panTargetY - panStartY;
             while (dy > 180f) panTargetY -= 360f;
             while (dy < -180f) panTargetY += 360f;
-            panTargetX = clamp(lat, -80f, 80f);
-            panTargetZoom = clamp(focusZoom, MIN_ZOOM, MAX_ZOOM);
+            panTargetZoom = clamp(focusZoom, minZoom(), maxZoom());
+            panTargetX = clampLat2dForZoom(lat, panTargetZoom);
             panStartMs = SystemClock.uptimeMillis();
             panActive = true;
             velX = 0;
@@ -699,7 +748,7 @@ public final class GlobeView extends View {
             dy = panTargetY - panStartY;
         }
         panTargetX = clamp(target[1], -1.35f, 1.35f);
-        panTargetZoom = clamp(focusZoom, MIN_ZOOM, MAX_ZOOM);
+        panTargetZoom = clamp(focusZoom, minZoom(), maxZoom());
         panStartMs = SystemClock.uptimeMillis();
         panActive = true;
         velX = 0;
@@ -782,7 +831,7 @@ public final class GlobeView extends View {
                     mapCenterLon = panStartY + (panTargetY - panStartY) * ease;
                     mapCenterLat = panStartX + (panTargetX - panStartX) * ease;
                     zoom = panStartZoom + (panTargetZoom - panStartZoom) * zoomEase;
-                    mapCenterLat = clamp(mapCenterLat, -80f, 80f);
+                    mapCenterLat = clampLat2d(mapCenterLat);
                     if (t >= 1f) {
                         mapCenterLon = panTargetY;
                         mapCenterLat = panTargetX;
@@ -809,7 +858,7 @@ public final class GlobeView extends View {
                     float decay = (float) Math.exp(-5.5 * dt);
                     if (Math.abs(mapVelLon) > 0.5f || Math.abs(mapVelLat) > 0.5f) {
                         mapCenterLon += mapVelLon * dt;
-                        mapCenterLat = clamp(mapCenterLat + mapVelLat * dt, -80f, 80f);
+                        mapCenterLat = clampLat2d(mapCenterLat + mapVelLat * dt);
                         mapVelLon *= decay;
                         mapVelLat *= decay;
                         cameraMoving = true;
@@ -1086,18 +1135,8 @@ public final class GlobeView extends View {
         float lonHalf = 180f / zoom;
         float latHalf = (h * 0.5f) / scale;
         mapBorderPaint.setStrokeWidth(clamp(0.85f + zoom * 0.22f, 1f, 2.4f));
-        // Faint graticule (15 deg) with a slightly brighter equator.
-        float lonStart = (float) (Math.floor((mapCenterLon - lonHalf) / 15.0) * 15.0);
-        for (float lon = lonStart; lon <= mapCenterLon + lonHalf; lon += 15f) {
-            float dl = normLon(lon - mapCenterLon);
-            float x = cx + dl * scale;
-            canvas.drawLine(x, 0, x, h, gridPaint);
-        }
-        float latStart = Math.max(-75f, (float) (Math.floor((mapCenterLat - latHalf) / 15.0) * 15.0));
-        for (float lat = latStart; lat <= Math.min(75f, mapCenterLat + latHalf); lat += 15f) {
-            float y = cy - (lat - mapCenterLat) * scale;
-            canvas.drawLine(0, y, w, y, lat == 0f ? eqPaint : gridPaint);
-        }
+        // No graticule: the flat map is land + borders + pin only, so it reads
+        // like a real map instead of graph paper.
         buildLatLonIfNeeded();
         if (latLonRings == null) return;
         for (int ri = 0; ri < latLonRings.length; ri++) {
@@ -1435,7 +1474,29 @@ public final class GlobeView extends View {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        // Locked map: ignore map gestures, but return false so the surrounding
+        // page can still scroll when the user drags over the map.
+        if (touchLocked) {
+            return false;
+        }
         boolean scaleHandled = scaleDetector.onTouchEvent(event);
+        if (event.getActionMasked() == MotionEvent.ACTION_POINTER_UP) {
+            // A finger left the pinch. Re-anchor on the remaining finger and
+            // drop fling velocity so the map cannot jump when the single-
+            // finger drag resumes.
+            int up = event.getActionIndex();
+            int keep = up == 0 ? 1 : 0;
+            if (keep < event.getPointerCount()) {
+                lastX = event.getX(keep);
+                lastY = event.getY(keep);
+            }
+            lastMoveMs = SystemClock.uptimeMillis();
+            velX = 0;
+            velY = 0;
+            mapVelLon = 0;
+            mapVelLat = 0;
+            return true;
+        }
         if (scaling || event.getPointerCount() > 1) {
             getParent().requestDisallowInterceptTouchEvent(true);
             return true;
@@ -1467,6 +1528,21 @@ public final class GlobeView extends View {
                 }
                 getParent().requestDisallowInterceptTouchEvent(true);
                 return true;
+            case MotionEvent.ACTION_POINTER_UP: {
+                // Handled above (before the multi-pointer early return). This
+                // case is kept unreachable-safe for older dispatchers.
+                int up = event.getActionIndex();
+                int keep = up == 0 ? 1 : 0;
+                if (keep < event.getPointerCount()) {
+                    lastX = event.getX(keep);
+                    lastY = event.getY(keep);
+                }
+                velX = 0;
+                velY = 0;
+                mapVelLon = 0;
+                mapVelLat = 0;
+                return true;
+            }
             case MotionEvent.ACTION_MOVE: {
                 float dx = event.getX() - lastX;
                 float dy = event.getY() - lastY;
@@ -1474,16 +1550,14 @@ public final class GlobeView extends View {
                 float dt = Math.max(1f / 240f, (now - lastMoveMs) / 1000f);
                 lastMoveMs = now;
                 if (use2dFallback) {
-                    float scale = (getWidth() / 360f) * Math.max(0.7f, zoom);
+                    float scale = (getWidth() / 360f) * Math.max(minZoom(), zoom);
                     if (scale <= 0) scale = 1f;
                     // Google-Maps drag: content follows the finger on both
-                    // axes. Longitude already followed; latitude was inverted
-                    // (finger up pushed content down) — fixed: finger up now
-                    // moves the content up, finger down moves it down.
+                    // axes (finger up moves the content up, finger down down).
                     float mlon = -dx / scale;
                     float mlat = dy / scale;
                     mapCenterLon = normLon(mapCenterLon + mlon);
-                    mapCenterLat = clamp(mapCenterLat + mlat, -80f, 80f);
+                    mapCenterLat = clampLat2d(mapCenterLat + mlat);
                     float instLon = mlon / dt;
                     float instLat = mlat / dt;
                     final float BLEND2 = 0.35f;
@@ -1521,6 +1595,45 @@ public final class GlobeView extends View {
         return scaleHandled || super.onTouchEvent(event);
     }
 
+    /**
+     * Vertical pan limit for the flat map: when zoomed out far enough that
+     * the whole world fits, pin the centre to the equator; otherwise keep the
+     * world edges from being dragged into empty space.
+     */
+    private float clampLat2d(float lat) {
+        return clampLat2dForZoom(lat, zoom);
+    }
+
+    private float clampLat2dForZoom(float lat, float z) {
+        int h = getHeight();
+        int w = getWidth();
+        if (h <= 0 || w <= 0) return clamp(lat, -80f, 80f);
+        float scale = (w / 360f) * Math.max(minZoom(), z);
+        if (scale <= 0) return clamp(lat, -80f, 80f);
+        float latHalf = (h * 0.5f) / scale;
+        float maxCenter = Math.max(0f, 90f - latHalf);
+        if (maxCenter <= 0f) return 0f;
+        return clamp(lat, -maxCenter, maxCenter);
+    }
+
+    /** Zoom around the pinch point so the map does not lurch at the limit. */
+    private void applyScale2d(float factor, float fx, float fy) {
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0) return;
+        float oldZoom = zoom;
+        float newZoom = clamp(oldZoom * factor, minZoom(), maxZoom());
+        if (Math.abs(newZoom - oldZoom) < 0.0001f) return;
+        float oldScale = (w / 360f) * Math.max(minZoom(), oldZoom);
+        float newScale = (w / 360f) * Math.max(minZoom(), newZoom);
+        if (oldScale <= 0f || newScale <= 0f) return;
+        float focusLon = mapCenterLon + (fx - w * 0.5f) / oldScale;
+        float focusLat = mapCenterLat - (fy - h * 0.5f) / oldScale;
+        mapCenterLon = normLon(focusLon - (fx - w * 0.5f) / newScale);
+        zoom = newZoom;
+        mapCenterLat = clampLat2d(focusLat + (fy - h * 0.5f) / newScale);
+    }
+
     private float dpTapSlop() {
         float d = density();
         return (48f * d) * (48f * d);
@@ -1531,17 +1644,20 @@ public final class GlobeView extends View {
         float w = getWidth();
         float h = getHeight();
         if (w <= 0 || h <= 0) return;
-        float scale = (w / 360f) * Math.max(0.7f, zoom);
+        float scale = (w / 360f) * Math.max(minZoom(), zoom);
         if (scale <= 0) return;
         float tapLon = mapCenterLon + (fx - w * 0.5f) / scale;
         float tapLat = mapCenterLat - (fy - h * 0.5f) / scale;
-        float newZoom = clamp(zoom * 1.7f, MIN_ZOOM, MAX_ZOOM);
+        float newZoom = clamp(zoom * 1.7f, minZoom(), maxZoom());
         float newScale = (w / 360f) * newZoom;
         panStartY = mapCenterLon;
         panStartX = mapCenterLat;
         panStartZoom = zoom;
         panTargetY = tapLon - (fx - w * 0.5f) / newScale;
-        panTargetX = clamp(tapLat + (fy - h * 0.5f) / newScale, -80f, 80f);
+        float latHalf = (h * 0.5f) / newScale;
+        float maxCenter = Math.max(0f, 90f - latHalf);
+        float targetLat = tapLat + (fy - h * 0.5f) / newScale;
+        panTargetX = maxCenter <= 0f ? 0f : clamp(targetLat, -maxCenter, maxCenter);
         panTargetZoom = newZoom;
         panStartMs = SystemClock.uptimeMillis();
         panActive = true;

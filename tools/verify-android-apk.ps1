@@ -40,7 +40,7 @@ $manifest = & (Join-Path $buildTools.FullName "aapt.exe") dump xmltree $ApkPath 
 if ($LASTEXITCODE -ne 0) { throw "aapt manifest dump failed" }
 
 foreach ($pattern in @(
-    "package: name='io.zeronode.vpn' versionCode='430' versionName='0.4.30'",
+    "package: name='io.zeronode.vpn' versionCode='431' versionName='0.4.31'",
     "sdkVersion:'29'",
     "targetSdkVersion:'34'"
 )) {
@@ -59,8 +59,8 @@ foreach ($pattern in @(
     }
 }
 
-if (-not ($badging -match "native-code: 'arm64-v8a' 'armeabi-v7a' 'x86_64'")) {
-    throw "Expected a universal APK (arm64-v8a, armeabi-v7a, x86_64)"
+if (-not ($badging -match "native-code: 'arm64-v8a'")) {
+    throw "Expected an arm64-v8a APK (modern phones only)"
 }
 
 $manifestText = $manifest -join "`n"
@@ -123,8 +123,6 @@ $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $ApkPath).Pat
 try {
     $verifiedAbis = [ordered]@{
         "arm64-v8a"   = @{ elfClass = 2; machine = 0xb7 }
-        "armeabi-v7a" = @{ elfClass = 1; machine = 0x28 }
-        "x86_64"      = @{ elfClass = 2; machine = 0x3e }
     }
     $baseEntries = @(
         "AndroidManifest.xml",
@@ -182,8 +180,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 [System.IO.Compression.ZipFile]::ExtractToDirectory((Resolve-Path $ApkPath).Path, (Resolve-Path $inspectDir).Path)
 
 $nativeLibraries = @(Get-ChildItem -LiteralPath (Join-Path $inspectDir "lib") -Recurse -Filter libmain.so)
-if ($nativeLibraries.Count -ne 3) {
-    throw "Expected one libmain.so for each of 3 ABIs; found $($nativeLibraries.Count)"
+if ($nativeLibraries.Count -ne 1) {
+    throw "Expected exactly one arm64-v8a libmain.so; found $($nativeLibraries.Count)"
 }
 foreach ($abi in $verifiedAbis.Keys) {
     $expect = $verifiedAbis[$abi]
@@ -233,4 +231,4 @@ foreach ($library in $nativeLibraries) {
     }
 }
 
-Write-Host "Android APK verification passed: signature, version, VpnService, launcher aliases, weather + ZeroNode adaptive icons, required assets, 3-ABI Tor/Lyrebird (arm64/ARMv7/x86_64), and Rust JNI symbols."
+Write-Host "Android APK verification passed: signature, version, VpnService, launcher aliases, weather + ZeroNode adaptive icons, required assets, arm64-v8a Tor/Lyrebird, and Rust JNI symbols."

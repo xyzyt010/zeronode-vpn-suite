@@ -155,9 +155,11 @@ pub fn prepare_tor_home(tor_home: &Path, native_lib_dir: &Path) -> Result<PathBu
         local
     } else {
         bail!(
-            "libTor.so not found in {} or {}. This device's CPU is not covered by the bundled Tor binaries (arm64-v8a, armeabi-v7a, x86_64).",
+            "libTor.so not found in {} or {}. This build bundles Tor for arm64-v8a only; \
+             this device reports {}.",
             tor_home.display(),
-            native_lib_dir.display()
+            native_lib_dir.display(),
+            std::env::consts::ARCH
         );
     };
     // Mark executable best-effort (extracted native libs already are).
@@ -288,7 +290,7 @@ pub fn start_tor_socks(tor_home: &Path, native_lib_dir: &Path) -> Result<u16> {
 
     let child = cmd.spawn().with_context(|| {
         format!(
-            "failed to exec {}. On non-arm64 devices Tor is unavailable with this expert bundle.",
+            "failed to exec {}. Tor is bundled for arm64-v8a; verify the APK's lib/arm64-v8a/libTor.so.",
             lib_tor.display()
         )
     })?;

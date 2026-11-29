@@ -38,6 +38,7 @@ import android.provider.OpenableColumns;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.util.Log;
+import android.util.TypedValue;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
 import android.view.Gravity;
@@ -128,9 +129,9 @@ public final class MainActivity extends Activity {
     private final List<ImageView> protocolTabIcons = new ArrayList<>();
     /** Session clock colour (white-grey), shown beneath the lock. */
     private static final int TIMER_COLOR = 0xFFC9CDD3;
-    private static final int MUTED_RED = 0xFFCE7B73;
-    private static final int MUTED_GREEN = 0xFF7FAE8B;
-    private static final int MUTED_PURPLE = 0xFFAE97C7;
+    private static final int MUTED_RED = 0xFFFF5B5B;
+    private static final int MUTED_GREEN = 0xFF3EE07F;
+    private static final int MUTED_PURPLE = 0xFFC77DFF;
     private ImageView lockIcon;
     private LinearLayout lockBadge;
     private View lockStrip;
@@ -697,6 +698,13 @@ public final class MainActivity extends Activity {
         }
     }
 
+    /** Apply the locked-map setting to the live map immediately. */
+    void applyMapLock() {
+        if (globeView != null) {
+            globeView.setTouchLocked(MapSettings.locked(this));
+        }
+    }
+
     // ─── Layout ───────────────────────────────────────────────────────────
 
     private View buildLayout() {
@@ -705,6 +713,8 @@ public final class MainActivity extends Activity {
 
         SleekScrollView scroll = new SleekScrollView(this);
         scroll.setFillViewport(true);
+        // The home screen is a full page, not a component: no scrollbar here.
+        scroll.setBarEnabled(false);
         scroll.setBackgroundColor(Color.BLACK);
         try {
             scroll.setSmoothScrollingEnabled(true);
@@ -1023,6 +1033,7 @@ public final class MainActivity extends Activity {
         try {
             if (is2d) globeView.setUse2dFallback(true);
         } catch (Exception ignored) {}
+        globeView.setTouchLocked(MapSettings.locked(this));
         wrap.addView(globeView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1049,7 +1060,7 @@ public final class MainActivity extends Activity {
             dp(264), dp(64),
             Gravity.TOP | Gravity.CENTER_HORIZONTAL
         );
-        layersLp.topMargin = statusBarInsetPx() + dp(68);
+        layersLp.topMargin = statusBarInsetPx() + dp(80);
         layersLp.leftMargin = dp(12);
         layersLp.rightMargin = dp(12);
         wrap.addView(torLayersOverlay, layersLp);
@@ -1124,10 +1135,14 @@ public final class MainActivity extends Activity {
         lockIcon = new ImageView(this);
         lockIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
         lockIcon.setAdjustViewBounds(false);
+        // Extra padding leaves room for the radial glow while the glyph itself
+        // grows a touch (34dp vs the old 30dp).
+        lockIcon.setPadding(dp(5), dp(5), dp(5), dp(5));
         lockIcon.setImageResource(R.drawable.ic_unlock);
         lockIcon.setColorFilter(MUTED_RED);
+        lockIcon.setBackground(lockGlowDrawable(MUTED_RED));
         lockIcon.setContentDescription("Disconnected");
-        col.addView(lockIcon, new LinearLayout.LayoutParams(dp(30), dp(30)));
+        col.addView(lockIcon, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         connectionTimerView = new TextView(this);
         connectionTimerView.setText("");
@@ -1159,6 +1174,22 @@ public final class MainActivity extends Activity {
         return live ? MUTED_GREEN : MUTED_RED;
     }
 
+    /** Soft radial halo in the state colour, drawn behind the lock glyph. */
+    private GradientDrawable lockGlowDrawable(int tint) {
+        GradientDrawable glow = new GradientDrawable();
+        glow.setShape(GradientDrawable.OVAL);
+        glow.setGradientType(GradientDrawable.RADIAL_GRADIENT);
+        glow.setGradientCenter(0.5f, 0.5f);
+        glow.setGradientRadius(dp(24));
+        int rgb = tint & 0x00FFFFFF;
+        glow.setColors(new int[]{
+            rgb | 0x70000000,
+            rgb | 0x2A000000,
+            rgb | 0x00000000
+        });
+        return glow;
+    }
+
     /** Smooth minimal colour + icon swap (standard professional lock). */
     private void animateCapsule(final int glyphTint, final boolean locked, final boolean tor) {
         if (lockBadge == null || lockIcon == null) return;
@@ -1166,6 +1197,7 @@ public final class MainActivity extends Activity {
         lockGlyphLocked = locked;
         lockIcon.setImageResource(locked ? R.drawable.ic_lock : R.drawable.ic_unlock);
         lockIcon.setColorFilter(glyphTint);
+        lockIcon.setBackground(lockGlowDrawable(glyphTint));
         lockIcon.setContentDescription(
             tor ? (locked ? "Tor connected" : "Tor connecting")
                 : (locked ? "Connected" : "Disconnected"));
@@ -1305,9 +1337,16 @@ public final class MainActivity extends Activity {
         deviceV6View.setTextColor(0xFF8A9098);
         deviceV6View.setTextSize(12);
         deviceV6View.setTypeface(Typeface.MONOSPACE);
-        deviceV6View.setSingleLine(false);
-        deviceV6View.setMaxLines(3);
-        deviceV6View.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+        // One line only: a full IPv6 is 39 chars, so auto-shrink between 8-12sp
+        // instead of spilling onto a second row.
+        deviceV6View.setSingleLine(true);
+        deviceV6View.setEllipsize(TextUtils.TruncateAt.END);
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                deviceV6View.setAutoSizeTextTypeUniformWithConfiguration(
+                    8, 12, 1, TypedValue.COMPLEX_UNIT_SP);
+            }
+        } catch (Exception ignored) {}
         deviceV6Row.addView(deviceV6View, new LinearLayout.LayoutParams(0, vw(), 1f));
         ipTexts.addView(deviceV6Row, mw());
 
@@ -1656,18 +1695,31 @@ public final class MainActivity extends Activity {
         }
         final boolean tunnelUp = vpnActive || ZeroNodeVpnService.isRunning() || torSocksUp;
         final IpLookup.Route route = currentIpRoute(tunnelUp);
+        final boolean compare = OfflineIpDb.hybrid(MainActivity.this)
+            && OfflineIpDb.hasDatabase(MainActivity.this);
         new Thread(new Runnable() {
             @Override public void run() {
                 IpLookup.Details found = null;
+                IpLookup.Result both = null;
                 try {
-                    found = IpLookup.lookupIpDetails(MainActivity.this, clean, route);
+                    if (compare) {
+                        both = IpLookup.lookupCompare(MainActivity.this, clean, route);
+                    } else {
+                        found = IpLookup.lookupIpDetails(MainActivity.this, clean, route);
+                    }
                 } catch (Exception e) {
                     found = null;
+                    both = null;
                 }
                 final IpLookup.Details result = found;
+                final IpLookup.Result compareResult = both;
                 handler.post(new Runnable() {
                     @Override public void run() {
-                        renderSearchResult(result, clean);
+                        if (compare) {
+                            renderCompareResult(compareResult, clean);
+                        } else {
+                            renderSearchResult(result, clean);
+                        }
                     }
                 });
             }
@@ -1702,6 +1754,48 @@ public final class MainActivity extends Activity {
         addDetailRow(searchResultBox, "ISP", details.isp);
         if (details.asn.length() > 0 && !details.asn.equalsIgnoreCase(details.isp)) {
             addDetailRow(searchResultBox, "ASN", details.asn);
+        }
+        addDetailRow(searchResultBox, "Source",
+            details.source == IpLookup.Source.OFFLINE ? "On-device database" : "Live API");
+    }
+
+    /** Hybrid mode: show the local DB result next to the live API result. */
+    private void renderCompareResult(IpLookup.Result both, String query) {
+        if (searchResultBox == null) {
+            return;
+        }
+        searchResultBox.removeAllViews();
+        searchResultBox.setVisibility(View.VISIBLE);
+        if (both == null || (both.offline == null && both.live == null)) {
+            searchResultBox.addView(muted("Lookup failed \u2014 try again."), mw());
+            return;
+        }
+        addCompareBlock("On-device database", both.offline);
+        addCompareBlock("Live API", both.live);
+    }
+
+    private void addCompareBlock(String title, IpLookup.Details d) {
+        TextView head = new TextView(this);
+        head.setText(title);
+        head.setTextColor(0xFF9AA0A8);
+        head.setTextSize(11);
+        head.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        head.setPadding(0, dp(8), 0, dp(2));
+        searchResultBox.addView(head, mw());
+        if (d == null) {
+            searchResultBox.addView(muted("No match"), mw());
+            return;
+        }
+        String country = d.country.length() > 0 ? d.country : "";
+        if (d.countryCode.length() == 2) {
+            country = countryFlag(d.countryCode) + " " + country;
+        }
+        addDetailRow(searchResultBox, "Country", country);
+        addDetailRow(searchResultBox, "Region", d.region);
+        addDetailRow(searchResultBox, "City", d.city);
+        addDetailRow(searchResultBox, "ISP", d.isp);
+        if (d.asn.length() > 0 && !d.asn.equalsIgnoreCase(d.isp)) {
+            addDetailRow(searchResultBox, "ASN", d.asn);
         }
     }
 
@@ -2133,7 +2227,11 @@ public final class MainActivity extends Activity {
         // Show at most five saved connections at a time; the rest scroll.
         int rowH = ProfileStore.showsEndpointIp(kind) ? dp(56) : dp(46);
         int rows = Math.min(5, Math.max(1, ProfileStore.list(this, kind).size()));
-        int listHeight = rows * (rowH + dp(1));
+        // Must match the cap used by fillProfileMenuItems below, otherwise the
+        // popup is sized to a slightly shorter list and cuts off the Add
+        // connection button at the bottom.
+        int listHeight = Math.min(rows * (rowH + dp(2)) + dp(4),
+            Math.max(dp(80), getResources().getDisplayMetrics().heightPixels / 3));
 
         SleekScrollView scroller = new SleekScrollView(this);
         scroller.addView(items, new ScrollView.LayoutParams(
@@ -2341,7 +2439,10 @@ public final class MainActivity extends Activity {
             scroller.setLayoutParams(slp);
         }
         if (pw != null && pw.isShowing()) {
-            pw.update();
+            // Keep the popup exactly as tall as padding + list + Add button so
+            // the bottom row is never clipped after a delete/re-measure.
+            int newHeight = dp(12) + maxH + dp(46) + dp(6);
+            pw.update(pw.getWidth(), newHeight);
         }
     }
 
@@ -2626,9 +2727,22 @@ public final class MainActivity extends Activity {
         int gap = dp(6);
         int below = screenH - loc[1] - anchor.getHeight() - gap - dp(8);
         int above = loc[1] - statusBarInsetPx() - gap - dp(8);
-        boolean down = below >= Math.min(contentHeightPx, dp(200)) || below >= above;
-        int room = Math.max(dp(132), down ? below : above);
-        int height = Math.min(contentHeightPx, room);
+        boolean down;
+        int height;
+        if (below >= contentHeightPx) {
+            down = true;
+            height = contentHeightPx;
+        } else if (above >= contentHeightPx) {
+            down = false;
+            height = contentHeightPx;
+        } else if (below >= above) {
+            down = true;
+            height = below;
+        } else {
+            down = false;
+            height = above;
+        }
+        height = Math.max(dp(132), Math.min(height, screenH - dp(16)));
         popup.setHeight(height);
         if (down) {
             popup.showAsDropDown(anchor, 0, gap);

@@ -58,8 +58,8 @@ final class TorBundle {
         return isTorSupported();
     }
 
-    /** ABIs with a bundled Tor expert binary (per-ABI jniLibs packaging). */
-    private static final String[] TOR_ABIS = {"arm64-v8a", "armeabi-v7a", "x86_64"};
+    /** ABIs with a bundled Tor expert binary (arm64-v8a: all modern phones). */
+    private static final String[] TOR_ABIS = {"arm64-v8a"};
 
     static boolean isTorSupported() {
         for (String abi : android.os.Build.SUPPORTED_ABIS) {

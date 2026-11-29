@@ -15,7 +15,19 @@ import java.util.Map;
  */
 public final class IpLookup {
     public enum Source {
-        API
+        API,
+        OFFLINE
+    }
+
+    /** Both answers for the Hybrid compare view (either may be null). */
+    public static final class Result {
+        public final Details offline;
+        public final Details live;
+
+        public Result(Details offline, Details live) {
+            this.offline = offline;
+            this.live = live;
+        }
     }
 
     public static final class Details {
@@ -84,11 +96,33 @@ public final class IpLookup {
             return null;
         }
         // Offline first when the user enabled it and the DB is present.
-        // No network is touched for an IPv4 hit; IPv6 and misses fall back
-        // to the online APIs below so behaviour never regresses.
+        // In hybrid mode we still return the offline answer here; callers that
+        // want both use lookupCompare().
+        Details offline = null;
         if (ctx != null && OfflineIpDb.enabled(ctx)) {
-            Details off = OfflineIpDb.lookup(ctx, clean);
-            if (off != null) return off;
+            offline = OfflineIpDb.lookup(ctx, clean);
+            if (offline != null && !OfflineIpDb.hybrid(ctx)) {
+                return offline;
+            }
+        }
+        Details live = lookupLive(clean, route);
+        // Hybrid with no network still yields the on-device answer.
+        return live != null ? live : offline;
+    }
+
+    /** Local database only — never touches the network. */
+    public static Details lookupOffline(Context ctx, String ip) {
+        if (ctx == null || !OfflineIpDb.hasDatabase(ctx)) return null;
+        String clean = FreeIpApi.normalizeIpLiteral(ip);
+        if (clean.length() == 0 || !looksLikeIp(clean)) return null;
+        return OfflineIpDb.lookup(ctx, clean);
+    }
+
+    /** Live API only — the same services the desktop clients use. */
+    public static Details lookupLive(String ip, Route route) {
+        String clean = FreeIpApi.normalizeIpLiteral(ip);
+        if (clean.length() == 0 || route == null || !looksLikeIp(clean)) {
+            return null;
         }
         // Primary: the real geo API used by the desktop clients.
         String block = IpGeoApi.lookup(clean, route);
@@ -115,6 +149,13 @@ public final class IpLookup {
             return null;
         }
         return detailsFromKvBlock(block, clean, Source.API);
+    }
+
+    /** Run the local DB and the live APIs together for the compare view. */
+    public static Result lookupCompare(Context ctx, String ip, Route route) {
+        Details offline = lookupOffline(ctx, ip);
+        Details live = lookupLive(ip, route);
+        return new Result(offline, live);
     }
 
     static Details detailsFromKvBlock(String block, String fallbackIp, Source source) {

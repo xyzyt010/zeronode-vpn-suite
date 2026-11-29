@@ -7,17 +7,19 @@
 # 2. Run: powershell -ExecutionPolicy Bypass -File .\install-vpn-client-android.ps1
 # 3. On the phone: allow the VPN-connection prompt on first Connect.
 #
-# Offline: .\install-vpn-client-android.ps1 -OfflineApk .\ZeroNode-VPN-Client-Android-arm64-vpnservice.apk
+# Offline: .\install-vpn-client-android.ps1 -OfflineApk .\ZeroNode-VPN-Client-Android-arm64-3D.apk
 param(
-    [string]$ReleaseTag = "android-v0.4.30-client-only",
+    [string]$ReleaseTag = "android-v0.4.31-client-only",
     [string]$OfflineApk = "",
-    [switch]$OfflineDb
+    [switch]$TwoD
 )
 
 $ErrorActionPreference = "Stop"
 
 $Repo = "xyzyt010/zeronode-vpn-suite"
-$ApkName = if ($OfflineDb) { "ZeroNode-VPN-Client-Android-arm64-offline-db.apk" } else { "ZeroNode-VPN-Client-Android-arm64-vpnservice.apk" }
+# One universal-arm64 APK per map variant. 3D is the default release.
+$ApkName = if ($TwoD) { "ZeroNode-VPN-Client-Android-arm64-2D.apk" }
+    else { "ZeroNode-VPN-Client-Android-arm64-3D.apk" }
 
 $sdkRoot = $env:ANDROID_HOME
 if ($sdkRoot -and (Split-Path -Leaf $sdkRoot) -eq "platform-tools") {
@@ -56,4 +58,4 @@ Write-Host "Installed. Launching..."
 & $adb shell monkey -p io.zeronode.vpn -c android.intent.category.LAUNCHER 1 | Out-Null
 Write-Host ""
 Write-Host "Done. On the phone open 'ZeroNode VPN' and allow the VPN prompt on first Connect."
-Write-Host "(arm64 device required — matches the bundled Tor expert bundle.)"
+Write-Host "(arm64-v8a device required — all modern phones. Tor is bundled in the APK.)"

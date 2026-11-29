@@ -50,11 +50,16 @@ final class SettingsScreen {
 
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
+        // Full page, not a component: no scrollbar.
+        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setFocusableInTouchMode(true);
         body.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         body.addView(appearanceCard(a), mw());
+        LinearLayout.LayoutParams mapLp = mw();
+        mapLp.topMargin = a.dp(14);
+        body.addView(mapCard(a), mapLp);
         LinearLayout.LayoutParams encLp = mw();
         encLp.topMargin = a.dp(14);
         body.addView(encryptionCard(a), encLp);
@@ -99,6 +104,58 @@ final class SettingsScreen {
         row.addView(presetTile(a, AppearanceStore.PRESET_GARDEN, "Garden", R.drawable.ic_alias_garden), g2);
         card.addView(row, mw());
 
+        return card;
+    }
+
+    /** Map behaviour: touch-lock so only automatic fly-to moves the map. */
+    private static View mapCard(final MainActivity a) {
+        LinearLayout card = section(a);
+        card.addView(sectionTitle(a, "Map", 0xFFE8EAED), mw());
+        card.addView(muted(a, "Lock the map so only automatic fly-to moves it."), mw());
+
+        final LinearLayout toggle = rowBox(a);
+        toggle.setClickable(true);
+        toggle.setFocusable(true);
+        LinearLayout.LayoutParams tlp = mw();
+        tlp.topMargin = a.dp(10);
+        LinearLayout texts = new LinearLayout(a);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView title = new TextView(a);
+        title.setText("Lock map");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(15);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        texts.addView(title, mw());
+        final TextView sub = new TextView(a);
+        sub.setTextColor(0xFF8A9098);
+        sub.setTextSize(12);
+        texts.addView(sub, mw());
+        toggle.addView(texts, new LinearLayout.LayoutParams(0, vw(), 1f));
+        final MainActivity.GreenSwitch sw = new MainActivity.GreenSwitch(a);
+        final Runnable refresh = new Runnable() {
+            @Override public void run() {
+                boolean on = MapSettings.locked(a);
+                sw.setOn(on, false);
+                sub.setText(on
+                    ? "On \u2014 touch pan and pinch zoom are disabled."
+                    : "Off \u2014 drag and pinch to explore.");
+            }
+        };
+        sw.setOnToggle(new MainActivity.GreenSwitch.OnToggle() {
+            @Override public void onToggle(boolean on) {
+                MapSettings.setLocked(a, on);
+                refresh.run();
+                a.applyMapLock();
+                a.setNotice(on ? "Map locked. Only automatic moves now."
+                    : "Map unlocked. Touch pan/zoom on.");
+            }
+        });
+        toggle.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { sw.performClick(); }
+        });
+        toggle.addView(sw, a.dp(42), a.dp(26));
+        card.addView(toggle, tlp);
+        refresh.run();
         return card;
     }
 
@@ -317,59 +374,88 @@ final class SettingsScreen {
         t.setBackground(bg);
     }
 
-    /**
-     * IP lookup card. Live APIs remain the fallback; the optional offline
-     * database is downloaded once from the maintained repo and then used
-     * without any network or background scan.
+/**
+     * IP lookup card. Mirrors the desktop client: a DB-IP CSV carrying both
+     * IPv4 and IPv6. Off / Offline-only / Hybrid (compare) modes, a real
+     * progress bar, and a storage disclaimer before the download.
      */
     private static View ipLookupCard(final MainActivity a) {
         LinearLayout card = section(a);
         card.addView(sectionTitle(a, "IP lookup", 0xFFE8EAED), mw());
-        card.addView(muted(a, "Offline first when enabled; live APIs remain the fallback."), mw());
+        card.addView(muted(a, "Same family as the desktop client (DB-IP). One CSV covers IPv4 + IPv6."), mw());
 
-        final LinearLayout row = rowBox(a);
-        LinearLayout.LayoutParams rlp = mw();
-        rlp.topMargin = a.dp(10);
-        LinearLayout texts = new LinearLayout(a);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        TextView title = new TextView(a);
-        title.setText("Offline IP database");
-        title.setTextColor(Color.WHITE);
-        title.setTextSize(15);
-        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        texts.addView(title, mw());
-        final TextView sub = new TextView(a);
-        sub.setTextColor(0xFF8A9098);
-        sub.setTextSize(12);
-        texts.addView(sub, mw());
-        row.addView(texts, new LinearLayout.LayoutParams(0, vw(), 1f));
-        final MainActivity.GreenSwitch sw = new MainActivity.GreenSwitch(a);
-        row.addView(sw, a.dp(42), a.dp(26));
-        row.setClickable(true);
-        row.setFocusable(true);
-        row.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { sw.performClick(); }
-        });
-        card.addView(row, rlp);
+        final LinearLayout modes = new LinearLayout(a);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams mlp = mw();
+        mlp.topMargin = a.dp(10);
+        final TextView offChip = ipChip(a, "Off");
+        final TextView offlineChip = ipChip(a, "Offline");
+        final TextView hybridChip = ipChip(a, "Hybrid");
+        modes.addView(offChip, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
+        LinearLayout.LayoutParams m1 = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        m1.leftMargin = a.dp(6);
+        modes.addView(offlineChip, m1);
+        LinearLayout.LayoutParams m2 = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        m2.leftMargin = a.dp(6);
+        modes.addView(hybridChip, m2);
+        card.addView(modes, mlp);
 
         final TextView status = muted(a, "");
         LinearLayout.LayoutParams slp = mw();
         slp.topMargin = a.dp(6);
         card.addView(status, slp);
 
+        final TextView disk = muted(a, "");
+        disk.setTextColor(0xFFC4C8CE);
+        LinearLayout.LayoutParams dlp = mw();
+        dlp.topMargin = a.dp(4);
+        card.addView(disk, dlp);
+
+        final android.widget.ProgressBar bar = new android.widget.ProgressBar(
+            a, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setVisibility(View.GONE);
+        LinearLayout.LayoutParams blp = mw(a.dp(6));
+        blp.topMargin = a.dp(8);
+        card.addView(bar, blp);
+        final TextView pct = muted(a, "");
+        pct.setVisibility(View.GONE);
+        card.addView(pct, mw());
+
         final Runnable refresh = new Runnable() {
             @Override public void run() {
-                sw.setOn(OfflineIpDb.enabled(a), false);
+                String m = OfflineIpDb.mode(a);
+                boolean has = OfflineIpDb.hasDatabase(a);
+                styleIpChip(a, offChip, OfflineIpDb.MODE_OFF.equals(m));
+                styleIpChip(a, offlineChip, OfflineIpDb.MODE_OFFLINE.equals(m));
+                styleIpChip(a, hybridChip, OfflineIpDb.MODE_HYBRID.equals(m));
                 status.setText(offlineDbStatus(a));
+                disk.setText(has
+                    ? "On-device size: " + OfflineIpDb.databaseSizeText(a)
+                      + ". Delete any time; it is never re-downloaded unless you ask."
+                    : "Storage: installs to internal storage (a DB-IP city CSV can be tens of MB). Nothing is kept until you tap Download.");
             }
         };
-        sw.setOnToggle(new MainActivity.GreenSwitch.OnToggle() {
-            @Override public void onToggle(boolean on) {
-                OfflineIpDb.setEnabled(a, on);
+        View.OnClickListener modeClick = new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                if (v == offChip) {
+                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFF);
+                } else if (v == offlineChip) {
+                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFFLINE);
+                } else {
+                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_HYBRID);
+                }
+                if (!OfflineIpDb.hasDatabase(a) && !OfflineIpDb.MODE_OFF.equals(OfflineIpDb.mode(a))) {
+                    a.setNotice("Mode saved. Download the database to use it.");
+                } else {
+                    a.setNotice("IP lookup: " + OfflineIpDb.modeLabel(a));
+                }
                 refresh.run();
-                a.setNotice(on ? "Offline IP lookup on." : "Offline IP lookup off.");
             }
-        });
+        };
+        offChip.setOnClickListener(modeClick);
+        offlineChip.setOnClickListener(modeClick);
+        hybridChip.setOnClickListener(modeClick);
         refresh.run();
 
         LinearLayout actions = new LinearLayout(a);
@@ -378,20 +464,44 @@ final class SettingsScreen {
         alp.topMargin = a.dp(6);
         actions.addView(smallBtn(a, "Download / Update", new View.OnClickListener() {
             @Override public void onClick(View v) {
-                status.setText("Downloading database…");
                 final View busy = v;
                 busy.setEnabled(false);
+                bar.setProgress(0);
+                bar.setVisibility(View.VISIBLE);
+                pct.setVisibility(View.VISIBLE);
+                pct.setText("Starting\u2026");
+                final OfflineIpDb.ProgressListener pl = new OfflineIpDb.ProgressListener() {
+                    @Override public void onProgress(final long read, final long total) {
+                        a.runOnUiThread(new Runnable() {
+                            @Override public void run() {
+                                if (total > 0) {
+                                    int permille = (int) Math.min(1000L, read * 1000L / total);
+                                    bar.setProgress(permille);
+                                    pct.setText((permille / 10) + "%  \u00b7  "
+                                        + OfflineIpDb.formatBytes(read) + " / "
+                                        + OfflineIpDb.formatBytes(total));
+                                } else {
+                                    pct.setText("Downloading\u2026 " + OfflineIpDb.formatBytes(read));
+                                }
+                            }
+                        });
+                    }
+                };
                 new Thread(new Runnable() {
                     @Override public void run() {
-                        boolean ok = OfflineIpDb.downloadOrUpdate(a, null);
-                        final boolean success = ok;
+                        final boolean ok = OfflineIpDb.downloadOrUpdate(a, null, pl);
                         a.runOnUiThread(new Runnable() {
                             @Override public void run() {
                                 busy.setEnabled(true);
-                                status.setText(success
-                                    ? offlineDbStatus(a)
-                                    : "Download failed. Check your connection and try again.");
-                                a.setNotice(success ? "Offline IP database updated." : "Offline IP database download failed.");
+                                bar.setVisibility(View.GONE);
+                                pct.setVisibility(View.GONE);
+                                if (ok && OfflineIpDb.MODE_OFF.equals(OfflineIpDb.mode(a))) {
+                                    OfflineIpDb.setMode(a, OfflineIpDb.MODE_OFFLINE);
+                                }
+                                refresh.run();
+                                a.setNotice(ok
+                                    ? "Offline IP database installed."
+                                    : "Download failed \u2014 check your connection.");
                             }
                         });
                     }
@@ -411,13 +521,38 @@ final class SettingsScreen {
         return card;
     }
 
+    private static TextView ipChip(MainActivity a, String label) {
+        TextView t = new TextView(a);
+        t.setText(label);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(13);
+        t.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        t.setClickable(true);
+        t.setFocusable(true);
+        return t;
+    }
+
+    private static void styleIpChip(MainActivity a, TextView t, boolean on) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(a.dp(10));
+        if (on) {
+            bg.setColor(0xFFA855F7);
+            t.setTextColor(Color.WHITE);
+        } else {
+            bg.setColor(0xFF1E2128);
+            t.setTextColor(0xFFDDDDDD);
+        }
+        t.setBackground(bg);
+    }
+
     private static String offlineDbStatus(MainActivity a) {
+        String mode = OfflineIpDb.modeLabel(a);
         if (!OfflineIpDb.hasDatabase(a)) {
-            return "Not downloaded — online APIs are used until you download it.";
+            return "Mode: " + mode + " \u00b7 database not downloaded.";
         }
         String version = OfflineIpDb.version(a);
-        return "Installed · " + OfflineIpDb.databaseSizeText(a)
-            + (version.length() > 0 ? " · v" + version : "");
+        return "Mode: " + mode + " \u00b7 installed \u00b7 " + OfflineIpDb.databaseSizeText(a)
+            + (version.length() > 0 ? " \u00b7 v" + version : "");
     }
 
     private static View guideCard(final MainActivity a) {
@@ -695,7 +830,7 @@ final class SettingsScreen {
     /** Build stamp so it is always obvious which APK is running. */
     private static TextView versionFooter(MainActivity a) {
         TextView t = new TextView(a);
-        t.setText(a.getString(R.string.app_version) + " · arm64");
+        t.setText(a.getString(R.string.app_version) + " · arm64-v8a");
         t.setTextColor(0xFF565C64);
         t.setTextSize(11);
         t.setTypeface(Typeface.MONOSPACE);
