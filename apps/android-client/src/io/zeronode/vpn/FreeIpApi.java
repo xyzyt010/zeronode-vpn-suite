@@ -76,16 +76,38 @@ final class FreeIpApi {
         String respIp = normalizeIpLiteral(jsonStr(body, "ipAddress"));
         if (respIp.isEmpty() || !looksLikeIp(respIp)) throw new Exception("missing ipAddress");
         String expected = normalizeIpLiteral(expectedIp);
-        if (!expected.isEmpty() && !respIp.equalsIgnoreCase(expected)) {
+        if (!expected.isEmpty() && IpGeoApi.ipDefinitelyDiffers(expected, respIp)) {
             throw new Exception("response IP mismatch");
         }
+        String continent = firstNonEmpty(jsonStr(body, "continent"), jsonStr(body, "continentName"));
+        String region = jsonStr(body, "regionName");
+        String city = jsonStr(body, "cityName");
+        String postal = jsonStr(body, "zipCode");
+        String timezone = jsonStr(body, "timeZone");
+        String org = jsonStr(body, "asnOrganization");
+        String asnNum = jsonStr(body, "asn");
+        String asn = "";
+        if (asnNum.length() > 0) {
+            String prefix = asnNum.startsWith("AS") ? asnNum : ("AS" + asnNum);
+            asn = org.length() > 0 ? (prefix + " " + org) : prefix;
+        }
         return "OK\nip=" + respIp
+            + "\ncontinent=" + nz(continent)
             + "\ncountry=" + nz(jsonStr(body, "countryName"))
             + "\ncountry_code=" + nz(jsonStr(body, "countryCode"))
-            + "\ncity=" + nz(jsonStr(body, "cityName"))
+            + "\nregion=" + nz(region)
+            + "\ncity=" + nz(city)
+            + "\npostal=" + nz(postal)
+            + "\ntimezone=" + nz(timezone)
             + "\nlat=" + nz(jsonStr(body, "latitude"))
             + "\nlon=" + nz(jsonStr(body, "longitude"))
-            + "\nisp=" + nz(jsonStr(body, "asnOrganization"));
+            + "\nisp=" + nz(org)
+            + "\norg=" + nz(org)
+            + "\nasn=" + nz(asn);
+    }
+
+    private static String firstNonEmpty(String a, String b) {
+        return a != null && a.length() > 0 ? a : (b == null ? "" : b);
     }
 
     /** Strip brackets and IPv6 zone id, trim whitespace. */
@@ -141,7 +163,8 @@ final class FreeIpApi {
             if (c == ',' || c == '}' || c == ']' || Character.isWhitespace(c)) break;
             end++;
         }
-        return json.substring(start, end);
+        String bare = json.substring(start, end);
+        return "null".equals(bare) ? "" : bare;
     }
 
     private static String nz(String s) {

@@ -8,10 +8,10 @@ import java.util.Map;
 /**
  * IP address details lookup.
  *
- * <p>Every answer now comes from a live API — the same services the Linux and
- * Windows clients use ({@link IpGeoApi}) — for both IPv4 and IPv6. The app no
- * longer resolves addresses against an on-device database, so an exit address
- * and a pasted address are described identically on every platform.
+ * <p>Resolves IPv4 and IPv6 addresses via the live GeoIP API chain
+ * ({@link IpGeoApi}) and/or the on-device DB-IP Lite City index
+ * ({@link OfflineIpDb}), surfacing full network and deep sub-city location
+ * details identically across screens.</p>
  */
 public final class IpLookup {
     public enum Source {
@@ -32,18 +32,36 @@ public final class IpLookup {
 
     public static final class Details {
         public final String ip;
+        public final String continent;
         public final String country;
         public final String countryCode;
         public final String region;
         public final String city;
+        public final String area;
+        public final String postal;
+        public final String timezone;
         public final String isp;
+        public final String org;
         public final String asn;
         public final double lat;
         public final double lon;
         public final Source source;
 
-        public Details(String ip, String country, String countryCode, String region, String city, String isp, String asn, double lat, double lon, Source source) {
+        public Details(
+            String ip, String country, String countryCode, String region,
+            String city, String isp, String asn, double lat, double lon, Source source
+        ) {
+            this(ip, country, countryCode, region, city, isp, asn, lat, lon, source,
+                "", "", "", "", "");
+        }
+
+        public Details(
+            String ip, String country, String countryCode, String region,
+            String city, String isp, String asn, double lat, double lon, Source source,
+            String continent, String area, String postal, String timezone, String org
+        ) {
             this.ip = ip == null ? "" : ip;
+            this.continent = continent == null ? "" : continent;
             this.country = country == null ? "" : country;
             String cc = countryCode == null ? "" : countryCode.trim();
             if (cc.length() == 2) {
@@ -52,7 +70,11 @@ public final class IpLookup {
             this.countryCode = cc;
             this.region = region == null ? "" : region;
             this.city = city == null ? "" : city;
+            this.area = area == null ? "" : area;
+            this.postal = postal == null ? "" : postal;
+            this.timezone = timezone == null ? "" : timezone;
             this.isp = isp == null ? "" : isp;
+            this.org = org == null ? "" : org;
             this.asn = asn == null ? "" : asn;
             this.lat = lat;
             this.lon = lon;
@@ -85,7 +107,7 @@ public final class IpLookup {
     /**
      * Look up details for one address.
      *
-     * @param ctx   unused, kept so callers keep a stable signature
+     * @param ctx   application context (checks offline DB mode)
      * @param ip    IPv4 or IPv6 literal
      * @param route transport used to reach the API
      * @return the resolved details, or {@code null} when no endpoint answered
@@ -95,9 +117,6 @@ public final class IpLookup {
         if (clean.length() == 0 || route == null || !looksLikeIp(clean)) {
             return null;
         }
-        // Offline first when the user enabled it and the DB is present.
-        // In hybrid mode we still return the offline answer here; callers that
-        // want both use lookupCompare().
         Details offline = null;
         if (ctx != null && OfflineIpDb.enabled(ctx)) {
             offline = OfflineIpDb.lookup(ctx, clean);
@@ -106,7 +125,6 @@ public final class IpLookup {
             }
         }
         Details live = lookupLive(clean, route);
-        // Hybrid with no network still yields the on-device answer.
         return live != null ? live : offline;
     }
 
@@ -118,13 +136,12 @@ public final class IpLookup {
         return OfflineIpDb.lookup(ctx, clean);
     }
 
-    /** Live API only — the same services the desktop clients use. */
+    /** Live API only — the same services the desktop clients use, plus area enrichment. */
     public static Details lookupLive(String ip, Route route) {
         String clean = FreeIpApi.normalizeIpLiteral(ip);
         if (clean.length() == 0 || route == null || !looksLikeIp(clean)) {
             return null;
         }
-        // Primary: the real geo API used by the desktop clients.
         String block = IpGeoApi.lookup(clean, route);
         if (block != null && block.startsWith("OK")) {
             Details hit = detailsFromKvBlock(block, clean, Source.API);
@@ -132,7 +149,6 @@ public final class IpLookup {
                 return hit;
             }
         }
-        // Fallback: FreeIPAPI query-by-IP (caller-IP endpoint semantics).
         final Route transport = route;
         FreeIpApi.Fetcher fetcher = new FreeIpApi.Fetcher() {
             @Override
@@ -148,7 +164,13 @@ public final class IpLookup {
         if (block == null || !block.startsWith("OK")) {
             return null;
         }
-        return detailsFromKvBlock(block, clean, Source.API);
+        Details hit = detailsFromKvBlock(block, clean, Source.API);
+        if (hit != null && hit.area.length() == 0 && !Double.isNaN(hit.lat) && !Double.isNaN(hit.lon)) {
+            String enriched = IpGeoApi.enrichBlockArea(block, route);
+            Details better = detailsFromKvBlock(enriched, clean, Source.API);
+            if (better != null) return better;
+        }
+        return hit;
     }
 
     /** Run the local DB and the live APIs together for the compare view. */
@@ -174,6 +196,7 @@ public final class IpLookup {
         if (outIp.length() == 0) {
             return null;
         }
+        String continent = nz(kv.get("continent"));
         String country = nz(kv.get("country"));
         String countryCode = nz(kv.get("country_code"));
         if (countryCode.length() == 2) {
@@ -184,12 +207,20 @@ public final class IpLookup {
             region = nz(kv.get("region_name"));
         }
         String city = nz(kv.get("city"));
+        String area = nz(kv.get("area"));
+        if (area.length() == 0) area = nz(kv.get("district"));
+        if (area.length() == 0) area = nz(kv.get("locality"));
+        String postal = nz(kv.get("postal"));
+        if (postal.length() == 0) postal = nz(kv.get("zip"));
+        String timezone = nz(kv.get("timezone"));
         String isp = nz(kv.get("isp"));
+        String org = nz(kv.get("org"));
         String asn = nz(kv.get("asn"));
         double lat = parseDouble(kv.get("lat"));
         double lon = parseDouble(kv.get("lon"));
         Source src = source == null ? Source.API : source;
-        return new Details(outIp, country, countryCode, region, city, isp, asn, lat, lon, src);
+        return new Details(outIp, country, countryCode, region, city, isp, asn, lat, lon, src,
+            continent, area, postal, timezone, org);
     }
 
     private static Map<String, String> parseKv(String block) {

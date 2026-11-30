@@ -136,6 +136,7 @@ public final class MainActivity extends Activity {
     private LinearLayout lockBadge;
     private View lockStrip;
     private FrameLayout globeWrap;
+    private SleekScrollView homeScroller;
     private LinearLayout mainScrollRoot;
     private View homeProtocolCard;
     private View homeAppSelectionCard;
@@ -160,6 +161,8 @@ public final class MainActivity extends Activity {
     private View profileDropdownRow;
     private View dropdownChevron;
     private PopupWindow profileMenuWindow;
+    private View profileMenuAnchor;
+    private boolean profileMenuOpenedDown = true;
     private EditText addDialogContent;
     private View refreshIpChip;
     private TextView refreshIpLabel;
@@ -712,9 +715,8 @@ public final class MainActivity extends Activity {
         rootFrame.setBackgroundColor(0xFF121212);
 
         SleekScrollView scroll = new SleekScrollView(this);
+        homeScroller = scroll;
         scroll.setFillViewport(true);
-        // The home screen is a full page, not a component: no scrollbar here.
-        scroll.setBarEnabled(false);
         scroll.setBackgroundColor(0xFF121212);
         try {
             scroll.setSmoothScrollingEnabled(true);
@@ -795,6 +797,9 @@ public final class MainActivity extends Activity {
                     lockStrip.setLayoutParams(lp);
                 }
             }
+        }
+        if (homeScroller != null) {
+            homeScroller.setBarInsets(topInset, bottomInset);
         }
         if (mainScrollRoot != null && bottomInset > 0) {
             int padB = dp(24) + bottomInset / 2;
@@ -1317,14 +1322,14 @@ public final class MainActivity extends Activity {
         deviceV6View.setTextColor(0xFF8A9098);
         deviceV6View.setTextSize(12);
         deviceV6View.setTypeface(Typeface.MONOSPACE);
-        // One line only: a full IPv6 is 39 chars, so auto-shrink between 8-12sp
-        // instead of spilling onto a second row.
+        // One line only in the collapsed header: a full IPv6 is 39 chars, so
+        // auto-shrink 7-12sp; full multi-line IPv6 appears on click below.
         deviceV6View.setSingleLine(true);
-        deviceV6View.setEllipsize(TextUtils.TruncateAt.END);
+        deviceV6View.setEllipsize(TextUtils.TruncateAt.MIDDLE);
         try {
             if (Build.VERSION.SDK_INT >= 26) {
                 deviceV6View.setAutoSizeTextTypeUniformWithConfiguration(
-                    8, 12, 1, TypedValue.COMPLEX_UNIT_SP);
+                    7, 12, 1, TypedValue.COMPLEX_UNIT_SP);
             }
         } catch (Exception ignored) {}
         deviceV6Row.addView(deviceV6View, new LinearLayout.LayoutParams(0, vw(), 1f));
@@ -1466,39 +1471,147 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Expanded IP details: one short line per known fact, nothing repeated and
-     * no placeholder rows for values the API did not return.
+     * Expanded IP details: full IPv4 + full IPv6 (untruncated, tap to copy)
+     * plus rich geo including sub-city area, postal, coordinates, timezone,
+     * ISP, organization, ASN, and source.
      */
     private void renderDeviceDetailRows() {
         if (ipCardExpanded == null) {
             return;
         }
         ipCardExpanded.removeAllViews();
+        String v4 = publicIp != null ? publicIp.trim() : "";
+        String v6 = publicIpV6 != null ? publicIpV6.trim() : "";
+        boolean v4ok = isIpv4Literal(v4);
+        boolean v6ok = v6.length() > 0 && v6.contains(":");
+
+        String v4Shown = v4ok ? v4 : ("No internet".equals(v4) ? "No internet" : "Not detected");
+        String v6Shown = v6ok ? v6 : "Not detected";
+        addIpValueRow(ipCardExpanded, "IPv4", v4Shown, v4ok);
+        addIpValueRow(ipCardExpanded, "IPv6", v6Shown, v6ok);
+
         IpLookup.Details primary = pickDetails();
-        String country = primary != null && primary.country.length() > 0
-            ? primary.country : publicCountry;
-        String code = primary != null && primary.countryCode.length() == 2
-            ? primary.countryCode : publicCountryCode;
-        String city = primary != null && primary.city.length() > 0 ? primary.city : publicCity;
-        String region = primary != null ? primary.region : "";
-        String isp = primary != null && primary.isp.length() > 0 ? primary.isp : publicIsp;
-        String asn = primary != null ? primary.asn : "";
+        if (primary != null || publicCountry.length() > 0 || publicCity.length() > 0 || publicIsp.length() > 0) {
+            renderGeoDetailBlock(ipCardExpanded, primary, publicCountry, publicCountryCode, publicCity, publicIsp);
+        }
+        if (deviceV4Details != null && deviceV6Details != null && hasGeo(deviceV6Details)) {
+            String loc4 = compactGeoSummary(deviceV4Details);
+            String loc6 = compactGeoSummary(deviceV6Details);
+            if (loc6.length() > 0 && !loc6.equalsIgnoreCase(loc4)) {
+                addDetailRow(ipCardExpanded, "IPv6 route", loc6);
+            }
+        }
+    }
+
+    private void renderGeoDetailBlock(
+        LinearLayout box,
+        IpLookup.Details d,
+        String fallbackCountry,
+        String fallbackCode,
+        String fallbackCity,
+        String fallbackIsp
+    ) {
+        String continent = d != null ? d.continent : "";
+        String country = d != null && d.country.length() > 0 ? d.country : nz(fallbackCountry);
+        String code = d != null && d.countryCode.length() == 2 ? d.countryCode : nz(fallbackCode);
+        String region = d != null ? d.region : "";
+        String city = d != null && d.city.length() > 0 ? d.city : nz(fallbackCity);
+        String area = d != null ? d.area : "";
+        String postal = d != null ? d.postal : "";
+        String timezone = d != null ? d.timezone : "";
+        String isp = d != null && d.isp.length() > 0 ? d.isp : nz(fallbackIsp);
+        String org = d != null ? d.org : "";
+        String asn = d != null ? d.asn : "";
         String countryText = country;
         if (code.length() == 2) {
-            countryText = countryFlag(code) + " " + country;
+            countryText = country.length() > 0 ? (countryFlag(code) + " " + country) : (countryFlag(code) + " " + code);
         }
-        int rows = 0;
-        rows += addDetailRow(ipCardExpanded, "Country", countryText);
-        rows += addDetailRow(ipCardExpanded, "Region", region);
-        rows += addDetailRow(ipCardExpanded, "City", city);
-        rows += addDetailRow(ipCardExpanded, "ISP", isp);
-        // Skip the ASN when it only repeats the ISP.
-        if (asn.length() > 0 && !asn.equalsIgnoreCase(isp)) {
-            rows += addDetailRow(ipCardExpanded, "ASN", asn);
+        addDetailRow(box, "Continent", continent);
+        addDetailRow(box, "Country", countryText);
+        addDetailRow(box, "Region", region);
+        addDetailRow(box, "City", city);
+        addDetailRow(box, "Area", area);
+        addDetailRow(box, "Postal", postal);
+        if (d != null && !Double.isNaN(d.lat) && !Double.isNaN(d.lon) && !(d.lat == 0.0 && d.lon == 0.0)) {
+            addDetailRow(box, "Coords", String.format(Locale.US, "%.4f, %.4f", d.lat, d.lon));
         }
-        if (rows == 0) {
-            ipCardExpanded.addView(muted("No address details yet"), mw());
+        addDetailRow(box, "Timezone", timezone);
+        addDetailRow(box, "ISP", isp);
+        if (org.length() > 0 && !org.equalsIgnoreCase(isp)) {
+            addDetailRow(box, "Org", org);
         }
+        if (asn.length() > 0 && !asn.equalsIgnoreCase(isp) && !asn.equalsIgnoreCase(org)) {
+            addDetailRow(box, "ASN", asn);
+        }
+        if (d != null) {
+            addDetailRow(box, "Source",
+                d.source == IpLookup.Source.OFFLINE ? "On-device DB-IP" : "Live API");
+        }
+    }
+
+    private static String compactGeoSummary(IpLookup.Details d) {
+        if (d == null) return "";
+        StringBuilder sb = new StringBuilder();
+        if (d.area.length() > 0) sb.append(d.area);
+        if (d.city.length() > 0) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(d.city);
+        }
+        if (d.country.length() > 0) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(d.country);
+        }
+        if (d.isp.length() > 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(d.isp);
+        }
+        return sb.toString();
+    }
+
+    /** Add a full-width, untruncated monospace IP row (tap to copy when real IP). */
+    private void addIpValueRow(
+        LinearLayout box, final String label, final String value, boolean copyable
+    ) {
+        if (box == null || value == null || value.trim().length() == 0) return;
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(0, dp(2), 0, dp(2));
+
+        TextView k = new TextView(this);
+        k.setText(label);
+        k.setTextColor(0xFF7D8590);
+        k.setTextSize(11);
+        k.setTypeface(Typeface.MONOSPACE);
+        LinearLayout.LayoutParams klp = new LinearLayout.LayoutParams(dp(42), vw());
+        klp.rightMargin = dp(6);
+        row.addView(k, klp);
+
+        TextView v = new TextView(this);
+        v.setText(value);
+        v.setTextColor(copyable ? Color.WHITE : 0xFF8A9098);
+        v.setTextSize(12);
+        v.setTypeface(Typeface.MONOSPACE);
+        v.setSingleLine(false);
+        row.addView(v, new LinearLayout.LayoutParams(0, vw(), 1f));
+
+        if (copyable) {
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View view) {
+                    try {
+                        ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                        if (cm != null) {
+                            cm.setPrimaryClip(ClipData.newPlainText(label, value));
+                            setNotice("Copied " + label);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                }
+            });
+        }
+        box.addView(row, mw());
     }
 
     /** Add one "Label: value" line when the value is known. Returns 1 or 0. */
@@ -1531,7 +1644,9 @@ public final class MainActivity extends Activity {
 
     private static boolean hasGeo(IpLookup.Details d) {
         return d != null && (d.country.length() > 0 || d.city.length() > 0
-            || d.region.length() > 0 || d.isp.length() > 0 || d.asn.length() > 0);
+            || d.area.length() > 0 || d.region.length() > 0
+            || d.postal.length() > 0 || d.timezone.length() > 0
+            || d.isp.length() > 0 || d.org.length() > 0 || d.asn.length() > 0);
     }
 
     /**
@@ -1599,11 +1714,17 @@ public final class MainActivity extends Activity {
             @Override public String fetch(String url) throws Exception {
                 if (socksPort > 0) {
                     URL parsed = new URL(url);
-                    int port = parsed.getPort() < 0 ? 443 : parsed.getPort();
-                    return httpsViaSocks(parsed.getHost(), port, parsed.getFile(), socksPort);
+                    boolean useTls = !"http".equalsIgnoreCase(parsed.getProtocol());
+                    int port = parsed.getPort() < 0 ? (useTls ? 443 : 80) : parsed.getPort();
+                    return httpOrHttpsViaSocks(
+                        parsed.getHost(), port, parsed.getFile(), socksPort, useTls);
                 }
                 if (viaTunnel) {
                     if (vpn != null) {
+                        URL parsed = new URL(url);
+                        if ("http".equalsIgnoreCase(parsed.getProtocol())) {
+                            return httpGetBody(url, vpn, 10000);
+                        }
                         return httpsViaBoundSocket(vpn, url);
                     }
                     throw new java.io.IOException("tunnel expected");
@@ -1614,40 +1735,7 @@ public final class MainActivity extends Activity {
     }
 
     private IpLookup.Details detailsFromKv(String kvBlock, String fallbackIp) {
-        if (kvBlock == null) {
-            return null;
-        }
-        Map<String, String> kv = parseKV(kvBlock);
-        if (!"OK".equals(kv.get("status"))) {
-            return null;
-        }
-        String outIp = kv.get("ip");
-        if (outIp == null || outIp.length() == 0) {
-            outIp = fallbackIp == null ? "" : fallbackIp;
-        }
-        if (outIp.length() == 0) {
-            return null;
-        }
-        String country = nz(kv.get("country"));
-        String code = nz(kv.get("country_code"));
-        String city = nz(kv.get("city"));
-        String isp = nz(kv.get("isp"));
-        double lat = Double.NaN;
-        double lon = Double.NaN;
-        try {
-            if (kv.get("lat") != null && kv.get("lat").length() > 0) {
-                lat = Double.parseDouble(kv.get("lat"));
-            }
-        } catch (Exception e) {
-        }
-        try {
-            if (kv.get("lon") != null && kv.get("lon").length() > 0) {
-                lon = Double.parseDouble(kv.get("lon"));
-            }
-        } catch (Exception e) {
-        }
-        return new IpLookup.Details(outIp, country, code, "", city, isp, "", lat, lon,
-            IpLookup.Source.API);
+        return IpLookup.detailsFromKvBlock(kvBlock, fallbackIp, IpLookup.Source.API);
     }
 
     private void runIpSearch(final String query) {
@@ -1724,19 +1812,7 @@ public final class MainActivity extends Activity {
         ipLine.setTypeface(Typeface.MONOSPACE);
         ipLine.setSingleLine(false);
         searchResultBox.addView(ipLine, mw());
-        String countryText = details.country.length() > 0 ? details.country : "";
-        if (details.countryCode.length() == 2) {
-            countryText = countryFlag(details.countryCode) + " " + countryText;
-        }
-        addDetailRow(searchResultBox, "Country", countryText);
-        addDetailRow(searchResultBox, "Region", details.region);
-        addDetailRow(searchResultBox, "City", details.city);
-        addDetailRow(searchResultBox, "ISP", details.isp);
-        if (details.asn.length() > 0 && !details.asn.equalsIgnoreCase(details.isp)) {
-            addDetailRow(searchResultBox, "ASN", details.asn);
-        }
-        addDetailRow(searchResultBox, "Source",
-            details.source == IpLookup.Source.OFFLINE ? "On-device database" : "Live API");
+        renderGeoDetailBlock(searchResultBox, details, "", "", "", "");
     }
 
     /** Hybrid mode: show the local DB result next to the live API result. */
@@ -1766,17 +1842,7 @@ public final class MainActivity extends Activity {
             searchResultBox.addView(muted("No match"), mw());
             return;
         }
-        String country = d.country.length() > 0 ? d.country : "";
-        if (d.countryCode.length() == 2) {
-            country = countryFlag(d.countryCode) + " " + country;
-        }
-        addDetailRow(searchResultBox, "Country", country);
-        addDetailRow(searchResultBox, "Region", d.region);
-        addDetailRow(searchResultBox, "City", d.city);
-        addDetailRow(searchResultBox, "ISP", d.isp);
-        if (d.asn.length() > 0 && !d.asn.equalsIgnoreCase(d.isp)) {
-            addDetailRow(searchResultBox, "ASN", d.asn);
-        }
+        renderGeoDetailBlock(searchResultBox, d, "", "", "", "");
     }
 
     private View buildProtocolCard() {
@@ -1790,25 +1856,39 @@ public final class MainActivity extends Activity {
         tabs.setClipToPadding(false);
         for (int i = 0; i < PROTOCOLS.length; i++) {
             final int idx = i;
-            LinearLayout tab = new LinearLayout(this);
-            tab.setOrientation(LinearLayout.HORIZONTAL);
-            tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(8), dp(6), dp(8), dp(6));
-            tab.setClickable(true);
-            tab.setFocusable(true);
             int iconKind = PROTOCOL_ICONS[i];
             int iconColor = i == 2 ? 0xFFC084FC : 0xFFE8EAED;
-            ImageView icon = Icons.of(this, iconKind, iconColor);
-            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(14), dp(14));
-            ilp.rightMargin = dp(6);
-            tab.addView(icon, ilp);
-            TextView label = new TextView(this);
+            final ImageView icon = Icons.of(this, iconKind, iconColor);
+            final TextView label = new TextView(this);
             label.setText(PROTOCOLS[i]);
-            label.setTextSize(12);
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             label.setGravity(Gravity.CENTER);
             label.setSingleLine(true);
             label.setIncludeFontPadding(false);
             label.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+
+            final int iconSizePx = dp(13);
+            final int iconGapPx = dp(4);
+            LinearLayout tab = new LinearLayout(this) {
+                @Override
+                protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                    if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                        int avail = MeasureSpec.getSize(widthMeasureSpec)
+                            - getPaddingLeft() - getPaddingRight()
+                            - iconSizePx - iconGapPx - dp(2);
+                        fitTabLabel(label, avail, 12f, 8.5f);
+                    }
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec);
+                }
+            };
+            tab.setOrientation(LinearLayout.HORIZONTAL);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(dp(4), dp(6), dp(4), dp(6));
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(iconSizePx, iconSizePx);
+            ilp.rightMargin = iconGapPx;
+            tab.addView(icon, ilp);
             tab.addView(label, vw(), vw());
             tab.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) { selectProtocol(idx); }
@@ -1817,7 +1897,7 @@ public final class MainActivity extends Activity {
             protocolTabLabels.add(label);
             protocolTabIcons.add(icon);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, dp(36), 1f);
-            if (i > 0) lp.leftMargin = dp(6);
+            if (i > 0) lp.leftMargin = dp(4);
             tabs.addView(tab, lp);
         }
         card.addView(tabs, mw());
@@ -1832,6 +1912,18 @@ public final class MainActivity extends Activity {
         torBodyHeightPx = measureTorBodyHeight();
         selectProtocol(protocolIndex);
         return card;
+    }
+
+    private void fitTabLabel(TextView label, int maxWidthPx, float maxSp, float minSp) {
+        if (label == null || maxWidthPx <= 0 || label.getText() == null) return;
+        String text = label.getText().toString();
+        if (text.length() == 0) return;
+        float sizeSp = maxSp;
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        while (sizeSp > minSp && label.getPaint().measureText(text) > maxWidthPx) {
+            sizeSp -= 0.5f;
+            label.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        }
     }
 
     private int measureTorBodyHeight() {
@@ -2127,7 +2219,7 @@ public final class MainActivity extends Activity {
         profileDropdownSubRow.setVisibility(visible ? View.VISIBLE : View.GONE);
     }
 
-    private View slimChevronView() {
+    View slimChevronView() {
         final float density = getResources().getDisplayMetrics().density;
         return new View(this) {
             private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -2201,15 +2293,12 @@ public final class MainActivity extends Activity {
 
         final LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
-        // Clear the scrollbar grab zone so Edit/Delete stay tappable.
-        items.setPadding(0, 0, dp(20), 0);
+        // Leave right clearance for the read-only scrollbar without crowding Edit/Delete.
+        items.setPadding(0, 0, dp(12), 0);
 
         // Show at most five saved connections at a time; the rest scroll.
         int rowH = ProfileStore.showsEndpointIp(kind) ? dp(56) : dp(46);
         int rows = Math.min(5, Math.max(1, ProfileStore.list(this, kind).size()));
-        // Must match the cap used by fillProfileMenuItems below, otherwise the
-        // popup is sized to a slightly shorter list and cuts off the Add
-        // connection button at the bottom.
         int listHeight = Math.min(rows * (rowH + dp(2)) + dp(4),
             Math.max(dp(80), getResources().getDisplayMetrics().heightPixels / 3));
 
@@ -2218,8 +2307,9 @@ public final class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+        // Weight=1 guarantees scroller always fills the exact space above Add connection.
         menu.addView(scroller, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, listHeight
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
         View addMore = addConnectionButton(new View.OnClickListener() {
@@ -2244,6 +2334,7 @@ public final class MainActivity extends Activity {
         pw.setOnDismissListener(new PopupWindow.OnDismissListener() {
             @Override public void onDismiss() {
                 profileMenuWindow = null;
+                profileMenuAnchor = null;
                 if (dropdownChevron != null) {
                     dropdownChevron.animate().rotation(0f).setDuration(160).start();
                 }
@@ -2252,12 +2343,12 @@ public final class MainActivity extends Activity {
 
         fillProfileMenuItems(items, scroller, kind, pw);
         profileMenuWindow = pw;
+        profileMenuAnchor = anchor;
         if (dropdownChevron != null) {
             dropdownChevron.animate().rotation(180f).setDuration(160).start();
         }
-        // 6dp menu padding top/bottom, the capped list, the 46dp add row and
-        // its 6dp gap: exactly the height the popup needs, no empty tail.
-        showPopupSmart(pw, anchor, dp(12) + listHeight + dp(46) + dp(6));
+        profileMenuOpenedDown = showPopupSmart(
+            pw, anchor, dp(12) + listHeight + dp(46) + dp(6));
     }
 
     private void fillProfileMenuItems(
@@ -2411,18 +2502,22 @@ public final class MainActivity extends Activity {
             Math.max(dp(80), getResources().getDisplayMetrics().heightPixels / 3));
         final int restoreScrollY = scrollY;
         scroller.post(new Runnable() {
-            @Override public void run() { scroller.scrollTo(0, restoreScrollY); }
+            @Override public void run() {
+                scroller.scrollTo(0, restoreScrollY);
+                scroller.invalidate();
+            }
         });
-        ViewGroup.LayoutParams slp = scroller.getLayoutParams();
-        if (slp != null) {
-            slp.height = maxH;
-            scroller.setLayoutParams(slp);
-        }
         if (pw != null && pw.isShowing()) {
-            // Keep the popup exactly as tall as padding + list + Add button so
-            // the bottom row is never clipped after a delete/re-measure.
             int newHeight = dp(12) + maxH + dp(46) + dp(6);
-            pw.update(pw.getWidth(), newHeight);
+            int targetH = clampPopupHeightForDirection(profileMenuAnchor, newHeight, profileMenuOpenedDown);
+            if (targetH != pw.getHeight()) {
+                if (profileMenuOpenedDown || profileMenuAnchor == null) {
+                    pw.update(pw.getWidth(), targetH);
+                } else {
+                    pw.update(profileMenuAnchor, 0, -(profileMenuAnchor.getHeight() + targetH + dp(6)),
+                        pw.getWidth(), targetH);
+                }
+            }
         }
     }
 
@@ -2589,7 +2684,7 @@ public final class MainActivity extends Activity {
                             }
                         }
                     }
-                    String geo = reverseGeoForIp(v4.length() > 0 ? v4 : v6);
+                    String geo = reverseGeoForIp(v4.length() > 0 ? v4 : v6, false);
                     String country = p.country;
                     String cc = p.countryCode;
                     String city = p.city;
@@ -2705,7 +2800,7 @@ public final class MainActivity extends Activity {
     }
 
     /** Simple pressed-state highlight (no ripple): lightens while touched. */
-    private android.graphics.drawable.StateListDrawable pressable(
+    android.graphics.drawable.StateListDrawable pressable(
         int normal, int pressed, int radiusPx, int strokeColor, int strokeW
     ) {
         android.graphics.drawable.StateListDrawable s =
@@ -2719,8 +2814,10 @@ public final class MainActivity extends Activity {
     /**
      * Open a popup under the anchor, or above it when the list would run past
      * the bottom of the screen, capped to the room that is actually free.
+     *
+     * @return {@code true} when opened below the anchor, {@code false} when above
      */
-    private void showPopupSmart(PopupWindow popup, View anchor, int contentHeightPx) {
+    private boolean showPopupSmart(PopupWindow popup, View anchor, int contentHeightPx) {
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
         int screenH = getResources().getDisplayMetrics().heightPixels;
@@ -2737,18 +2834,32 @@ public final class MainActivity extends Activity {
             height = contentHeightPx;
         } else if (below >= above) {
             down = true;
-            height = below;
+            height = Math.max(dp(100), below);
         } else {
             down = false;
-            height = above;
+            height = Math.max(dp(100), above);
         }
-        height = Math.max(dp(132), Math.min(height, screenH - dp(16)));
+        height = Math.min(height, screenH - dp(16));
         popup.setHeight(height);
         if (down) {
             popup.showAsDropDown(anchor, 0, gap);
         } else {
             popup.showAsDropDown(anchor, 0, -(anchor.getHeight() + height + gap));
         }
+        return down;
+    }
+
+    private int clampPopupHeightForDirection(View anchor, int desiredHeightPx, boolean down) {
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        if (anchor == null) return Math.min(desiredHeightPx, screenH - dp(16));
+        int[] loc = new int[2];
+        anchor.getLocationOnScreen(loc);
+        int gap = dp(6);
+        int avail = down
+            ? (screenH - loc[1] - anchor.getHeight() - gap - dp(8))
+            : (loc[1] - statusBarInsetPx() - gap - dp(8));
+        int cap = Math.max(dp(100), avail);
+        return Math.min(Math.min(desiredHeightPx, cap), screenH - dp(16));
     }
 
     private void applySavedProfile(ProfileStore.Profile p, boolean announce) {
@@ -2971,9 +3082,8 @@ public final class MainActivity extends Activity {
             @Override public void onClick(View view) {
                 LinearLayout choices = new LinearLayout(MainActivity.this);
                 choices.setOrientation(LinearLayout.VERTICAL);
-                // Right padding clears the scrollbar's grab zone so rows and
-                // the tick never sit under the thumb.
-                choices.setPadding(dp(6), dp(6), dp(22), dp(6));
+                // Clear the slim read-only scrollbar without crowding ticks.
+                choices.setPadding(dp(6), dp(6), dp(12), dp(6));
                 GradientDrawable listBg = squircle(dp(10), 0xF012151A);
                 listBg.setStroke(dp(1), 0x33A855F7);
                 SleekScrollView list = new SleekScrollView(MainActivity.this);
@@ -3416,7 +3526,7 @@ public final class MainActivity extends Activity {
         page.setClickable(true);
         page.setBackgroundColor(0xFF121212);
         int topPad = statusBarInsetPx() + dp(10);
-        page.setPadding(dp(16), topPad, dp(16), dp(16));
+        page.setPadding(dp(16), topPad, dp(6), dp(16));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -3436,7 +3546,9 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, vw(), 1f);
         tlp.leftMargin = dp(8);
         header.addView(title, tlp);
-        page.addView(header, mw());
+        LinearLayout.LayoutParams hdrLp = mw();
+        hdrLp.rightMargin = dp(10);
+        page.addView(header, hdrLp);
 
         LinearLayout allRow = new LinearLayout(this);
         allRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -3449,6 +3561,7 @@ public final class MainActivity extends Activity {
         allRow.setBackground(allBg);
         LinearLayout.LayoutParams allLp = mw();
         allLp.topMargin = dp(16);
+        allLp.rightMargin = dp(10);
         LinearLayout allTexts = new LinearLayout(this);
         allTexts.setOrientation(LinearLayout.VERTICAL);
         TextView allTitle = new TextView(this);
@@ -3477,6 +3590,7 @@ public final class MainActivity extends Activity {
 
         appProtectList = new LinearLayout(this);
         appProtectList.setOrientation(LinearLayout.VERTICAL);
+        appProtectList.setPadding(0, 0, dp(10), 0);
         SleekScrollView scroller = new SleekScrollView(this);
         scroller.setFillViewport(true);
         scroller.addView(appProtectList, mw());
@@ -5409,62 +5523,71 @@ public final class MainActivity extends Activity {
         return null;
     }
 
-    private String httpsViaSocks(String host, int port, String path, int socksPort)
-        throws Exception {
+    private String httpOrHttpsViaSocks(
+        String host, int port, String path, int socksPort, boolean useTls
+    ) throws Exception {
         Socket sock = new Socket();
-        sock.connect(new InetSocketAddress("127.0.0.1", socksPort), 8000);
-        sock.setSoTimeout(12000);
-        OutputStream out = sock.getOutputStream();
-        InputStream in = sock.getInputStream();
-        out.write(new byte[]{0x05, 0x01, 0x00});
-        out.flush();
-        byte[] resp = new byte[2];
-        readFully(in, resp);
-        if (resp[0] != 0x05 || resp[1] != 0x00) {
-            sock.close();
-            throw new Exception("SOCKS auth rejected");
+        SSLSocket tlsSock = null;
+        try {
+            sock.connect(new InetSocketAddress("127.0.0.1", socksPort), 8000);
+            sock.setSoTimeout(12000);
+            OutputStream out = sock.getOutputStream();
+            InputStream in = sock.getInputStream();
+            out.write(new byte[]{0x05, 0x01, 0x00});
+            out.flush();
+            byte[] resp = new byte[2];
+            readFully(in, resp);
+            if (resp[0] != 0x05 || resp[1] != 0x00) {
+                throw new Exception("SOCKS auth rejected");
+            }
+            byte[] hostBytes = host.getBytes(StandardCharsets.UTF_8);
+            ByteArrayOutputStream req = new ByteArrayOutputStream();
+            req.write(0x05);
+            req.write(0x01);
+            req.write(0x00);
+            req.write(0x03);
+            req.write(hostBytes.length);
+            req.write(hostBytes);
+            req.write((port >> 8) & 0xFF);
+            req.write(port & 0xFF);
+            out.write(req.toByteArray());
+            out.flush();
+            byte[] hdr = new byte[4];
+            readFully(in, hdr);
+            if (hdr[1] != 0x00) {
+                throw new Exception("SOCKS connect failed");
+            }
+            if (hdr[3] == 0x01) readFully(in, new byte[6]);
+            else if (hdr[3] == 0x03) {
+                int l = in.read();
+                readFully(in, new byte[l + 2]);
+            } else if (hdr[3] == 0x04) readFully(in, new byte[18]);
+
+            OutputStream httpOut = out;
+            InputStream httpIn = in;
+            if (useTls) {
+                SSLSocketFactory tlsFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
+                tlsSock = (SSLSocket) tlsFactory.createSocket(sock, host, port, false);
+                tlsSock.startHandshake();
+                httpOut = tlsSock.getOutputStream();
+                httpIn = tlsSock.getInputStream();
+            }
+            String reqPath = (path == null || path.length() == 0) ? "/" : path;
+            String http = "GET " + reqPath + " HTTP/1.0\r\nHost: " + host
+                + "\r\nUser-Agent: ZeroNodeVPN/1.0\r\nConnection: close\r\n\r\n";
+            httpOut.write(http.getBytes(StandardCharsets.UTF_8));
+            httpOut.flush();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = httpIn.read(buf)) >= 0) bos.write(buf, 0, n);
+            String full = bos.toString("UTF-8");
+            int bodyAt = full.indexOf("\r\n\r\n");
+            return bodyAt >= 0 ? full.substring(bodyAt + 4) : full;
+        } finally {
+            try { if (tlsSock != null) tlsSock.close(); } catch (Exception ignored) {}
+            try { sock.close(); } catch (Exception ignored) {}
         }
-        byte[] hostBytes = host.getBytes(StandardCharsets.UTF_8);
-        ByteArrayOutputStream req = new ByteArrayOutputStream();
-        req.write(0x05);
-        req.write(0x01);
-        req.write(0x00);
-        req.write(0x03);
-        req.write(hostBytes.length);
-        req.write(hostBytes);
-        req.write((port >> 8) & 0xFF);
-        req.write(port & 0xFF);
-        out.write(req.toByteArray());
-        out.flush();
-        byte[] hdr = new byte[4];
-        readFully(in, hdr);
-        if (hdr[1] != 0x00) {
-            sock.close();
-            throw new Exception("SOCKS connect failed");
-        }
-        if (hdr[3] == 0x01) readFully(in, new byte[6]);
-        else if (hdr[3] == 0x03) {
-            int l = in.read();
-            readFully(in, new byte[l + 2]);
-        } else if (hdr[3] == 0x04) readFully(in, new byte[18]);
-        SSLSocketFactory tlsFactory = (SSLSocketFactory) SSLSocketFactory.getDefault();
-        SSLSocket tlsSock = (SSLSocket) tlsFactory.createSocket(sock, host, port, false);
-        tlsSock.startHandshake();
-        OutputStream tlsOut = tlsSock.getOutputStream();
-        InputStream tlsIn = tlsSock.getInputStream();
-        String http = "GET " + path + " HTTP/1.0\r\nHost: " + host
-            + "\r\nUser-Agent: ZeroNodeVPN/1.0\r\nConnection: close\r\n\r\n";
-        tlsOut.write(http.getBytes(StandardCharsets.UTF_8));
-        tlsOut.flush();
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = tlsIn.read(buf)) >= 0) bos.write(buf, 0, n);
-        tlsSock.close();
-        sock.close();
-        String full = bos.toString("UTF-8");
-        int bodyAt = full.indexOf("\r\n\r\n");
-        return bodyAt >= 0 ? full.substring(bodyAt + 4) : full;
     }
 
     private FreeIpApi.Fetcher pinnedFetcher(final Network net, final int socksPort,
@@ -5658,9 +5781,16 @@ public final class MainActivity extends Activity {
      * clients use. The query is by address, so it travels over clearnet.
      */
     private String reverseGeoForIp(String ip) {
+        return reverseGeoForIp(ip, true);
+    }
+
+    private String reverseGeoForIp(String ip, boolean deepArea) {
         String clean = FreeIpApi.normalizeIpLiteral(ip);
         if (!looksLikeIp(clean)) return null;
-        String geo = IpGeoApi.lookup(clean, directGeoRoute());
+        IpLookup.Route route = directGeoRoute();
+        String geo = deepArea
+            ? IpGeoApi.lookup(clean, route)
+            : IpGeoApi.lookupBasic(clean, route);
         if (geo != null && geo.startsWith("OK")) {
             return overwriteIpField(geo, clean);
         }
@@ -6628,34 +6758,20 @@ public final class MainActivity extends Activity {
         EditText e = singleLine(hint);
         e.setSingleLine(false);
         e.setMinLines(minLines);
-        e.setMaxLines(minLines);
+        e.setMaxLines(Integer.MAX_VALUE);
         e.setGravity(Gravity.TOP | Gravity.START);
         e.setTypeface(Typeface.MONOSPACE);
         e.setTextSize(11);
+        e.setPadding(dp(12), dp(10), dp(14), dp(10));
         e.setVerticalScrollBarEnabled(false);
         e.setHorizontalScrollBarEnabled(false);
         e.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        // Nested scroll: don't expand forever
-        e.setOnTouchListener(new View.OnTouchListener() {
-            @Override
-            public boolean onTouch(View v, android.view.MotionEvent event) {
-                v.getParent().requestDisallowInterceptTouchEvent(true);
-                if ((event.getAction() & android.view.MotionEvent.ACTION_MASK)
-                    == android.view.MotionEvent.ACTION_UP) {
-                    v.getParent().requestDisallowInterceptTouchEvent(false);
-                }
-                return false;
-            }
-        });
         return e;
     }
 
     private View wrapScrollable(EditText e, int maxHeight) {
-        ScrollView sv = new ScrollView(this);
+        final SleekScrollView sv = new SleekScrollView(this);
         sv.setFillViewport(true);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.setHorizontalScrollBarEnabled(false);
-        sv.setOverScrollMode(View.OVER_SCROLL_NEVER);
         LinearLayout.LayoutParams outer = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, maxHeight
         );

@@ -491,7 +491,8 @@ final class OfflineIpDb {
                 if (cmp(hi, lo, p.endHi, p.endLo) <= 0) {
                     return new IpLookup.Details(
                         ip, p.country, p.code, p.region, p.city,
-                        p.isp, p.asn, p.lat, p.lon, IpLookup.Source.OFFLINE);
+                        p.isp, p.asn, p.lat, p.lon, IpLookup.Source.OFFLINE,
+                        p.continent, p.area, p.postal, "", "");
                 }
             }
         } catch (Exception ignored) {
@@ -504,10 +505,13 @@ final class OfflineIpDb {
     private static final class Parsed {
         boolean v6;
         long startHi, startLo, endHi, endLo;
+        String continent = "";
         String country = "";
         String code = "";
         String region = "";
         String city = "";
+        String area = "";
+        String postal = "";
         String isp = "";
         String asn = "";
         double lat = Double.NaN;
@@ -560,14 +564,35 @@ final class OfflineIpDb {
         byte[] end = ipBytes(p1);
         if (start == null || end == null) return null;
         setRange(out, start, end);
-        if (parts.length >= 6 && isContinent(unquote(parts[2]))) {
-            // DB-IP city/country: cc,country,sub1_iso,sub1_name,...city,postal,lat,lon
+        if (parts.length >= 12 && isContinent(unquote(parts[2]))) {
+            // Extended DB-IP City CSV (14 cols): continent,cc,country,sub1_iso,sub1_name,sub2_iso,sub2_name,city,postal,lat,lon
+            out.continent = IpGeoApi.continentName(field(parts, 2));
             out.code = field(parts, 4);
             out.country = field(parts, 5);
             out.region = field(parts, 7);
-            out.city = parts.length > 10 ? unquote(parts[10]) : "";
+            out.city = field(parts, 10);
+            out.area = IpGeoApi.cleanAreaPart(field(parts, 9), out.city, out.region, out.country);
+            out.postal = field(parts, 11);
             out.lat = dbl(parts, 12);
             out.lon = dbl(parts, 13);
+        } else if (parts.length >= 8 && isContinent(unquote(parts[2]))) {
+            // Free DB-IP City Lite CSV (8 cols): start,end,continent,country_cc,stateprov,city,lat,lon
+            out.continent = IpGeoApi.continentName(field(parts, 2));
+            out.code = field(parts, 3);
+            if (out.code.length() == 2) {
+                out.country = new Locale("", out.code).getDisplayCountry(Locale.US);
+            }
+            out.region = field(parts, 4);
+            out.city = field(parts, 5);
+            out.lat = dbl(parts, 6);
+            out.lon = dbl(parts, 7);
+        } else if (parts.length >= 6 && isContinent(unquote(parts[2]))) {
+            // Free DB-IP Country Lite CSV (6 cols): start,end,continent,country_cc
+            out.continent = IpGeoApi.continentName(field(parts, 2));
+            out.code = field(parts, 3);
+            if (out.code.length() == 2) {
+                out.country = new Locale("", out.code).getDisplayCountry(Locale.US);
+            }
         } else {
             // IP2Location-style: start,end,cc,country
             out.code = field(parts, 2);

@@ -26,7 +26,7 @@ final class SettingsScreen {
         page.setClickable(true);
         page.setBackgroundColor(0xFF121212);
         int topPad = a.statusBarInsetPx() + a.dp(10);
-        page.setPadding(a.dp(16), topPad, a.dp(16), a.dp(16));
+        page.setPadding(a.dp(16), topPad, a.dp(6), a.dp(16));
 
         LinearLayout header = new LinearLayout(a);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -50,10 +50,9 @@ final class SettingsScreen {
 
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
-        // Full page, not a component: no scrollbar.
-        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(0, 0, a.dp(10), 0);
         body.setFocusableInTouchMode(true);
         body.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         body.addView(appearanceCard(a), mw());

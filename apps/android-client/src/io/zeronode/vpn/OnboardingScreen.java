@@ -44,14 +44,14 @@ final class OnboardingScreen {
         final String[] titles = {
             "Welcome to ZeroNode",
             "Pick a protocol",
-            "Connect & check your exit",
-            "Settings, disguise & bridges"
+            "Connect & inspect your exit",
+            "Protection, disguise & guide"
         };
         final String[] bodies = {
-            "A multi-protocol VPN. WireGuard, Outline, and Tor on one screen. This short guide shows how to use it.",
-            "Use the three tabs. WireGuard needs a .conf. Outline needs an ss:// key. Tor uses the built-in expert bundle — no profile file.",
-            "Tap Connect (the large green button). When it is up, tap Refresh IP on the globe. The pin shows flag and IPv4. Drag the globe; pinch to zoom.",
-            "The gear opens Settings: app look (Weather, Garden, or your own icon), Tor bridges (obfs4 / Snowflake), and the full Guide. App protection picks which apps use the tunnel."
+            "A lean, multi-protocol VPN for Android. WireGuard, Outline (Shadowsocks), and built-in Tor on one screen.",
+            "Switch between WireGuard (.conf), Outline (ss:// keys), or Tor (built-in expert bundle with exit countries and bridges).",
+            "Tap Connect, watch the lock turn green (VPN) or purple (Tor), then tap Refresh IP. Tap the IP card to view full IPv4, full IPv6, and city/area details.",
+            "Use App protection to choose which apps use the tunnel. Open Settings for Map lock, App look (ZeroNode, Weather, Garden), Tor bridges, Offline IP DB, and the full Guide."
         };
         final int[][] colors = {
             {0xFFE8EAED, Color.BLACK},

@@ -2,16 +2,14 @@ package io.zeronode.vpn;
 
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** In-app guide with expandable sections and FAQs. */
+/** Concise, accurate in-app reference guide and FAQs. */
 final class GuideScreen {
     private GuideScreen() {}
 
@@ -22,7 +20,7 @@ final class GuideScreen {
         page.setClickable(true);
         page.setBackgroundColor(0xFF121212);
         int topPad = a.statusBarInsetPx() + a.dp(10);
-        page.setPadding(a.dp(16), topPad, a.dp(16), a.dp(16));
+        page.setPadding(a.dp(16), topPad, a.dp(6), a.dp(16));
 
         LinearLayout header = new LinearLayout(a);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -45,52 +43,92 @@ final class GuideScreen {
         title.setTextSize(18);
         title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         header.addView(title, vw(), vw());
-        page.addView(header, mw());
+        LinearLayout.LayoutParams hdrLp = mw();
+        hdrLp.rightMargin = a.dp(10);
+        page.addView(header, hdrLp);
 
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
-        scroller.setVerticalScrollBarEnabled(false);
-        // Full page, not a component: no scrollbar.
-        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
-        body.setPadding(0, a.dp(8), 0, a.dp(24));
+        body.setPadding(0, a.dp(8), a.dp(10), a.dp(24));
 
-        addBlock(a, body, "What is ZeroNode?",
-            "ZeroNode is a multi-protocol VPN for Android. Pick WireGuard, Outline (Shadowsocks), or Tor, add a connection, then tap Connect. The globe shows your exit country and IP after you refresh.");
+        addBlock(a, body, "Quick start",
+            "1. Pick WireGuard, Outline, or Tor at the top of the VPN card.\n"
+                + "2. Add/select a connection (or pick a Tor exit country), then tap Connect.\n"
+                + "3. Allow Android's VPN prompt on first connect. The top lock turns green (VPN) or purple (Tor) with a live session timer.\n"
+                + "4. Tap Refresh IP on the map to verify your exit IP and fly the pin to your exit city.",
+            true);
+
         addBlock(a, body, "WireGuard",
-            "Fast, modern VPN. Import a .conf file or paste the profile, give it a name, and Connect. Handshake uses your keys. The grey IP under a saved connection is the server address after DNS lookup — not your public IP.");
+            "Fast, modern ChaCha20-Poly1305 VPN powered by boringtun.\n\n"
+                + "• Import a .conf file, paste profile text, or share/drop a .conf into ZeroNode ([Interface] and [Peer] required).\n"
+                + "• Endpoint hostnames resolve before the tunnel rises and the peer IP is excluded from the TUN so handshakes never loop.\n"
+                + "• Saved entries automatically tag country, city, and resolved server IPv4/IPv6 (the server's endpoint, not your public exit IP).",
+            false);
+
         addBlock(a, body, "Outline / Shadowsocks",
-            "Paste an ss:// or Outline access key. Traffic is encrypted and looks like ordinary HTTPS to many networks. Use this when WireGuard is blocked but a Shadowsocks key still works.");
-        addBlock(a, body, "Tor",
-            "Routes the whole device through the official Tor expert bundle (arm64). Circuits take longer than a VPN. Your exit IP is a Tor relay, not a country you pick. If Tor is blocked, open Settings → Tor bridges.");
-        addBlock(a, body, "Tor bridges (obfs4 & Snowflake)",
-            "Bridges hide the fact that you are using Tor.\n\n"
-                + "• Direct — connect to the public Tor network. Fastest, but easy to block.\n"
-                + "• obfs4 — traffic looks like a random HTTPS site (TLS). Best first try on censored Wi‑Fi.\n"
-                + "• Snowflake — traffic looks like a WebRTC video call via volunteers and a CDN.\n\n"
-                + "Turn a bridge on in Settings or from the Tor tab, then reconnect Tor. Request extra lines from bridges.torproject.org or the Telegram bot @GetBridgesBot if the built-in set is blocked.\n\n"
-                + "Full manual: https://tb-manual.torproject.org/bridges/");
-        addBlock(a, body, "App protection",
-            "Choose which apps use the VPN tunnel.\n\n"
-                + "• Protect all apps — every app goes through the tunnel.\n"
-                + "• Turn one app off — status becomes Some protected. That list is the current exclusive set.\n"
-                + "• Protect-all off — every app is unprotected (None). It does not restore a previous Some list.\n\n"
-                + "Browsers are grouped first, then other apps, both A–Z. Changes while connected need a reconnect.");
-        addBlock(a, body, "App look (Weather / Garden / custom)",
-            "Settings → App look can disguise ZeroNode on the home screen.\n\n"
-                + "• Weather / Garden — real launcher icon and name (activity aliases).\n"
-                + "• Custom — pick PNG, JPEG, WebP, or SVG from gallery or camera, crop to a square app icon, set a name, and pin a home-screen shortcut.\n"
-                + "• Remove custom — deletes that look and restores ZeroNode.\n\n"
-                + "The default ZeroNode icon stays as-is until you ship a branded mark.");
-        addBlock(a, body, "Globe & Refresh IP",
-            "Drag to orbit, pinch to zoom. The pin shows flag, IPv4, and city after Refresh IP. Location tags stay with a saved WireGuard connection.");
+            "Encrypted SOCKS5 proxy tunnelled through Android's VPN via tun2proxy — useful when WireGuard UDP is blocked.\n\n"
+                + "• Accepts ss://, ssconf://, or Outline JSON keys via paste, file import, or drag/drop.\n"
+                + "• Force AES-256 (Settings, default ON) rejects weak legacy ciphers and keeps aes-256-gcm and chacha20-ietf-poly1305.\n"
+                + "• Outline tunnels IPv4 traffic; use WireGuard with Force VPN when you need full dual-stack IPv6 tunneling.",
+            false);
+
+        addBlock(a, body, "Tor & exit countries",
+            "Routes selected apps through the built-in official Tor expert bundle (arm64-v8a) over IPv4.\n\n"
+                + "• Worldwide (default) connects fastest. Picking a country enforces strict ExitNodes; countries without public exit relays warn first.\n"
+                + "• The Entry → Middle → Exit bar tracks real bootstrap %. If direct Tor stalls below 50%, ZeroNode automatically retries once using built-in Snowflake.\n"
+                + "• Tor builds multiple streams over time, so different apps or refreshes may show rotated exit relays.",
+            false);
+
+        addBlock(a, body, "Tor bridges (Snowflake & obfs4)",
+            "Enable in Settings → Tor bridges (or tap Bridges on the Tor tab) when direct Tor relays are censored:\n\n"
+                + "• Direct — connects straight to public Tor relays (fastest, easiest to block).\n"
+                + "• Snowflake — looks like WebRTC/CDN traffic via built-in lyrebird; works out of the box.\n"
+                + "• obfs4 — looks like randomized TLS; uses bundled lines or custom bridges pasted from bridges.torproject.org or Telegram @GetBridgesBot.\n\n"
+                + "Reconnect Tor after changing bridge mode.\n"
+                + "Manual: https://tb-manual.torproject.org/bridges/",
+            false);
+
+        addBlock(a, body, "App protection & Tor isolation",
+            "Pick which apps use the VPN or Tor tunnel (Home → App protection, or Settings → Tor app isolation):\n\n"
+                + "• Protect all apps (All) — every app goes through the tunnel.\n"
+                + "• Turn any app off (Some protected) — switches to an exclusive list; only enabled apps tunnel while others stay direct.\n"
+                + "• Protect all off (None) — all apps bypass the tunnel until you re-enable Protect all or individual apps.\n\n"
+                + "Browsers appear first, then other apps A–Z. Tap any row to toggle, then reconnect to apply.",
+            false);
+
+        addBlock(a, body, "IPv4 / IPv6 & Geo lookup",
+            "• Tap the IPv4/IPv6 card to expand full untruncated IPv4 and IPv6 (tap an IP to copy), plus Continent, Country, Region, City, sub-city Area/District, Postal code, Coordinates, Timezone, ISP, Org, ASN, and Source.\n"
+                + "• Use Enter any IPv4/IPv6 + Lookup to inspect any address manually.\n"
+                + "• Settings → IP lookup switches between Online (ipwho.is → ip-api.com → ipapi.co), Offline (on-device DB-IP Lite City IPv4+IPv6 binary-search index, minimal RAM), and Hybrid (compares on-device and live answers side by side).",
+            false);
+
+        addBlock(a, body, "Map, App look & Security",
+            "• Map (3D globe / 2D flat): drag to orbit/pan, pinch to zoom. Turn on Settings → Map → Lock map to prevent accidental touches while scrolling (Refresh IP fly-to still works).\n"
+                + "• App look: Settings → App look switches launcher name and icon between ZeroNode, Weather, and Garden.\n"
+                + "• Force VPN (default ON): traps IPv6 inside the tunnel for IPv4-only WireGuard configs so your real IPv6 cannot leak.\n"
+                + "• Force AES-256 (default ON): blocks weak Shadowsocks ciphers.",
+            false);
+
+        addBlock(a, body, "ZeroNode servers",
+            "Enter a self-hosted ZeroNode server IP or hostname and tap Add (or Refresh) to discover nodes and lease a WireGuard session directly.",
+            false);
+
         addBlock(a, body, "FAQ",
-            "Q: Connect is grey / fails?\nA: Add a profile first. For WireGuard the .conf must include Interface and Peer. Grant the VPN permission when Android asks.\n\n"
-                + "Q: Tor is slow or stuck?\nA: First bootstrap can take a minute. Try obfs4, then Snowflake. Airplane mode off, then on, then reconnect.\n\n"
-                + "Q: Per-app VPN did nothing?\nA: Disconnect, change the list, Connect again. The allowed-app set is locked when the tunnel is established.\n\n"
-                + "Q: Icon did not change?\nA: Android sometimes keeps the old icon until you pull down the app drawer or reboot. Custom look is a shortcut — drag it to the home screen if asked.\n\n"
-                + "Q: Is OpenVPN included?\nA: Not on Android. Use WireGuard, Outline, or Tor.");
+            "Q: Connect does nothing or fails?\n"
+                + "A: Select or add a valid WireGuard .conf ([Interface] + [Peer]) or ss:// key first, and accept Android's VPN permission dialog.\n\n"
+                + "Q: Tor hangs around 45% or won't finish?\n"
+                + "A: Direct relays may be blocked. Wait for automatic Snowflake fallback, or pick Snowflake/obfs4 in Settings → Tor bridges. If restricted to one country, switch back to Worldwide.\n\n"
+                + "Q: App protection changes didn't apply?\n"
+                + "A: Disconnect and Connect again — Android locks the allowed-app list when building the TUN.\n\n"
+                + "Q: Why does IPv6 show Not detected on Tor or Outline?\n"
+                + "A: Both Tor and Outline run IPv4-only tunnels by design. WireGuard supports dual-stack IPv4 + IPv6 when provisioned.\n\n"
+                + "Q: Launcher icon didn't update immediately?\n"
+                + "A: Android launchers cache icon aliases briefly; reopen the app drawer or wait a moment.\n\n"
+                + "Q: Are OpenVPN or PPTP supported?\n"
+                + "A: Not on Android. Use WireGuard, Outline, or Tor.",
+            false);
 
         scroller.addView(body, mw());
         LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
@@ -100,36 +138,48 @@ final class GuideScreen {
         return page;
     }
 
-    private static void addBlock(final MainActivity a, LinearLayout body, String title, String text) {
+    private static void addBlock(
+        final MainActivity a, LinearLayout body, String title, String text, boolean startOpen
+    ) {
         final LinearLayout card = new LinearLayout(a);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(a.dp(14));
-        bg.setColor(0xFF12151A);
-        bg.setStroke(a.dp(1), 0x22FFFFFF);
-        card.setBackground(bg);
+        card.setBackground(a.pressable(0xFF12151A, 0xFF1C212A, a.dp(14), 0x22FFFFFF, a.dp(1)));
+        card.setClickable(true);
+        card.setFocusable(true);
+
+        LinearLayout headRow = new LinearLayout(a);
+        headRow.setOrientation(LinearLayout.HORIZONTAL);
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
 
         final TextView head = new TextView(a);
         head.setText(title);
         head.setTextColor(Color.WHITE);
         head.setTextSize(15);
         head.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        card.addView(head, mw());
+        headRow.addView(head, new LinearLayout.LayoutParams(0, vw(), 1f));
+
+        final View chevron = a.slimChevronView();
+        chevron.setRotation(startOpen ? 180f : 0f);
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
+        clp.leftMargin = a.dp(8);
+        headRow.addView(chevron, clp);
+        card.addView(headRow, mw());
 
         final TextView bodyText = new TextView(a);
         bodyText.setText(text);
         bodyText.setTextColor(0xFFB4B8BE);
         bodyText.setTextSize(13);
-        bodyText.setLineSpacing(a.dp(2), 1.12f);
+        bodyText.setLineSpacing(a.dp(2), 1.16f);
         bodyText.setPadding(0, a.dp(8), 0, 0);
-        bodyText.setVisibility(View.GONE);
+        bodyText.setVisibility(startOpen ? View.VISIBLE : View.GONE);
         card.addView(bodyText, mw());
 
         card.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 boolean open = bodyText.getVisibility() != View.VISIBLE;
                 bodyText.setVisibility(open ? View.VISIBLE : View.GONE);
+                chevron.animate().rotation(open ? 180f : 0f).setDuration(150).start();
             }
         });
         LinearLayout.LayoutParams lp = mw();

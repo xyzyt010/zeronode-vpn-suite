@@ -1,4 +1,4 @@
-# ZeroNode VPN Client — one-click Android installer (Windows host + adb).
+﻿# ZeroNode VPN Client — one-click Android installer (Windows host + adb).
 #
 # Downloads the stable arm64 VpnService APK from GitHub (or uses a local
 # copy) and installs it to the connected device/emulator.
@@ -9,7 +9,7 @@
 #
 # Offline: .\install-vpn-client-android.ps1 -OfflineApk .\ZeroNode-VPN-Client-Android-arm64-3D.apk
 param(
-    [string]$ReleaseTag = "android-v0.4.32-client-only",
+    [string]$ReleaseTag = "android-v0.4.33-client-only",
     [string]$OfflineApk = "",
     [switch]$TwoD
 )
