@@ -65,7 +65,7 @@ final class AppearanceStore {
     }
 
     static void setPreset(Context ctx, String preset) {
-        prefs(ctx).edit().putString(KEY_PRESET, preset).apply();
+        prefs(ctx).edit().putString(KEY_PRESET, preset).commit();
         IconChanger.apply(ctx, preset);
     }
 
@@ -86,7 +86,7 @@ final class AppearanceStore {
         prefs(ctx).edit()
             .putString(KEY_CUSTOM_NAME, name)
             .putString(KEY_PRESET, PRESET_CUSTOM)
-            .apply();
+            .commit();
         IconChanger.applyCustom(ctx, name, icon);
     }
 
@@ -96,7 +96,7 @@ final class AppearanceStore {
         prefs(ctx).edit()
             .remove(KEY_CUSTOM_NAME)
             .putString(KEY_PRESET, PRESET_DEFAULT)
-            .apply();
+            .commit();
         IconChanger.removeCustomShortcut(ctx);
         IconChanger.apply(ctx, PRESET_DEFAULT);
     }

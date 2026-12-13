@@ -49,15 +49,17 @@ final class GuideScreen {
 
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
+        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, a.dp(8), a.dp(10), a.dp(24));
 
         addBlock(a, body, "Quick start",
-            "1. Pick WireGuard, Outline, or Tor at the top of the VPN card.\n"
+            "1. Pick Tor (default), WireGuard, or Outline at the top of the VPN card.\n"
                 + "2. Add/select a connection (or pick a Tor exit country), then tap Connect.\n"
-                + "3. Allow Android's VPN prompt on first connect. The top lock turns green (VPN) or purple (Tor) with a live session timer.\n"
-                + "4. Tap Refresh IP on the map to verify your exit IP and fly the pin to your exit city.",
+                + "3. Allow Android's VPN prompt on first connect. The top padlock's shackle swings shut, turns green (VPN) or purple (Tor), and a discreet Protected word + live session timer appear.\n"
+                + "4. The map auto-flies to maximum zoom on your exit location. Tap the coloured dot for a short details popover (tap it again for full details; tap the map to close).\n"
+                + "5. Tap Refresh IP on the map to verify your exit IP. Under Tor it is frozen by design \u2014 see Tor & exit countries.",
             true);
 
         addBlock(a, body, "WireGuard",
@@ -77,8 +79,9 @@ final class GuideScreen {
         addBlock(a, body, "Tor & exit countries",
             "Routes selected apps through the built-in official Tor expert bundle (arm64-v8a) over IPv4.\n\n"
                 + "• Worldwide (default) connects fastest. Picking a country enforces strict ExitNodes; countries without public exit relays warn first.\n"
-                + "• The Entry → Middle → Exit bar tracks real bootstrap %. If direct Tor stalls below 50%, ZeroNode automatically retries once using built-in Snowflake.\n"
-                + "• Tor builds multiple streams over time, so different apps or refreshes may show rotated exit relays.",
+                + "• The Entry → Middle → Exit pill tracks real bootstrap (there is no separate 1–100% bar for Tor). If direct Tor stalls below 50%, ZeroNode automatically retries once using built-in Snowflake.\n"
+                + "• After connecting, a small note explains that Tor rotates exit IPs per circuit; it disappears after 20 seconds. Tor builds multiple streams over time, so different apps may show different rotated exits.\n"
+                + "• Refresh IP is frozen while Tor is connected: tapping it explains why. There is no single stable exit to refresh — disconnect Tor (or use WireGuard/Outline) for a stable refresh. Tapping the purple dot also shows the per-circuit rotation note.",
             false);
 
         addBlock(a, body, "Tor bridges (Snowflake & obfs4)",
@@ -98,14 +101,14 @@ final class GuideScreen {
                 + "Browsers appear first, then other apps A–Z. Tap any row to toggle, then reconnect to apply.",
             false);
 
-        addBlock(a, body, "IPv4 / IPv6 & Geo lookup",
-            "• Tap the IPv4/IPv6 card to expand full untruncated IPv4 and IPv6 (tap an IP to copy), plus Continent, Country, Region, City, sub-city Area/District, Postal code, Coordinates, Timezone, ISP, Org, ASN, and Source.\n"
+        addBlock(a, body, "IPv4 / IPv6, classification & Geo lookup",
+            "• Tap the IPv4/IPv6 card to expand full untruncated IPv4 and IPv6 (tap an IP to copy), plus Classification, Country, City/Area, Region, Postal code, Coordinates, Timezone, Hostname, combined Network (ISP · Org · ASN), Source providers, Signals, and a Caution line when the address is flagged.\n"
                 + "• Use Enter any IPv4/IPv6 + Lookup to inspect any address manually.\n"
-                + "• Settings → IP lookup switches between Online (ipwho.is → ip-api.com → ipapi.co), Offline (on-device DB-IP Lite City IPv4+IPv6 binary-search index, minimal RAM), and Hybrid (compares on-device and live answers side by side).",
+                + "• Settings → IP lookup: Online merges geo from ipwho.is, ip-api.com, ipapi.co, IPLocate, IPinfo and FreeIPAPI, then merges a reputation fan-out (ProxyCheck, Shodan, DNSBLs, Tor bulk list, abuse feeds) into Classification (abuse > Tor > VPN > proxy > datacenter). Offline uses the on-device DB-IP index + downloaded Tor/IPsum intel feeds (a miss falls back to live). Hybrid compares both side by side. The DB is one ~85 MB download unpacking to ~670 MB on disk.",
             false);
 
         addBlock(a, body, "Map, App look & Security",
-            "• Map (3D globe / 2D flat): drag to orbit/pan, pinch to zoom. Turn on Settings → Map → Lock map to prevent accidental touches while scrolling (Refresh IP fly-to still works).\n"
+            "• Map (3D globe / 2D flat): drag to orbit/pan, pinch to zoom. Every location focus auto-flies to maximum zoom. The dot is grey idle, green on VPN, purple on Tor — tap it for a small translucent details popover (tap the card for full details, tap the map to close). Turn on Settings → Map → Lock map to prevent accidental pan/zoom while scrolling (pin taps and Refresh fly-to still work).\n"
                 + "• App look: Settings → App look switches launcher name and icon between ZeroNode, Weather, and Garden.\n"
                 + "• Force VPN (default ON): traps IPv6 inside the tunnel for IPv4-only WireGuard configs so your real IPv6 cannot leak.\n"
                 + "• Force AES-256 (default ON): blocks weak Shadowsocks ciphers.",
@@ -120,6 +123,12 @@ final class GuideScreen {
                 + "A: Select or add a valid WireGuard .conf ([Interface] + [Peer]) or ss:// key first, and accept Android's VPN permission dialog.\n\n"
                 + "Q: Tor hangs around 45% or won't finish?\n"
                 + "A: Direct relays may be blocked. Wait for automatic Snowflake fallback, or pick Snowflake/obfs4 in Settings → Tor bridges. If restricted to one country, switch back to Worldwide.\n\n"
+                + "Q: Why is Refresh IP frozen under Tor?\n"
+                + "A: Tor rotates exit relays per circuit, so there is no stable address to refresh. Disconnect Tor or use WireGuard/Outline for a stable IP refresh.\n\n"
+                + "Q: Why does a well-known DNS IP show Datacenter/hosting?\n"
+                + "A: Classification is the most pessimistic source verdict. Cloud/public-DNS ASNs (Google, Cloudflare, AWS) are hosting ranges by definition; that alone is not an abuse flag.\n\n"
+                + "Q: Offline lookup found nothing?\n"
+                + "A: DB-IP City Lite covers allocated ranges; reserved/unallocated blocks intentionally fall back to live APIs in Offline mode. Check Settings \u2192 IP lookup shows the database installed (valid index + CSV).\n\n"
                 + "Q: App protection changes didn't apply?\n"
                 + "A: Disconnect and Connect again — Android locks the allowed-app list when building the TUN.\n\n"
                 + "Q: Why does IPv6 show Not detected on Tor or Outline?\n"

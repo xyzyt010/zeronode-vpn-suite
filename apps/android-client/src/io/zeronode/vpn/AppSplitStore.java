@@ -38,7 +38,7 @@ final class AppSplitStore {
     static void setProtectAll(Context ctx, boolean on) {
         SharedPreferences.Editor ed = prefs(ctx).edit().putBoolean(KEY_ALL, on);
         if (!on) ed.putString(KEY_PKGS, "[]");
-        ed.apply();
+        ed.commit();
     }
 
     static int mode(Context ctx) {
@@ -109,7 +109,7 @@ final class AppSplitStore {
         prefs(ctx).edit()
             .putBoolean(KEY_ALL, all)
             .putString(KEY_PKGS, arr.toString())
-            .apply();
+            .commit();
     }
 
     private static SharedPreferences prefs(Context ctx) {

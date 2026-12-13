@@ -25,20 +25,24 @@ import java.util.zip.GZIPInputStream;
 /**
  * Offline IP geolocation — the Android twin of the desktop DB-IP pipeline.
  *
- * <p>Downloads the free <b>DB-IP Lite City</b> CSV (both the IPv4 and IPv6
- * editions, so one install covers both families), splits it into per-family
- * files and builds a small offset index next to each. Lookups binary-search
- * the index and read only the handful of CSV lines they need, so a 60-90 MB
- * database never has to be loaded into RAM.</p>
+ * <p>Downloads the free <b>DB-IP Lite City</b> CSV — a single monthly file
+ * containing BOTH IPv4 and IPv6 ranges (verified: ~84 MB gz, ~666 MB
+ * decompressed) — splits it into per-family files and builds a small offset
+ * index next to each. Lookups binary-search the index and read only the
+ * handful of CSV lines they need, so the database never loads into RAM.
+ * The update also fetches the small intel feeds (Tor bulk exit list +
+ * IPsum) used for the offline reputation verdict.</p>
  *
  * <p>Three modes: {@code online} (live APIs only), {@code offline} (local DB
  * first, live as fallback), {@code hybrid} (run both and compare).</p>
  *
  * <p>Parseable line formats:</p>
  * <ul>
- *   <li>DB-IP City Lite:
- *       {@code start_ip,end_ip,cc,continent,country_cc,country,sub1_iso,
- *       sub1_name,sub2_iso,sub2_name,city,postal,lat,lon}</li>
+ *   <li>DB-IP City Lite (8 cols):
+ *       {@code start_ip,end_ip,continent,country_cc,stateprov,city,lat,lon}</li>
+ *   <li>DB-IP Location paid (15 cols):
+ *       {@code start,end,continent,country_cc,stateprov_code,stateprov,
+ *       district,city,zipcode,lat,lon,geoname_id,tz_offset,tz_name,weather}</li>
  *   <li>Our own CIDR CSV:
  *       {@code prefix,country,code,region,city,isp,asn,lat,lon}</li>
  *   <li>IP2Location-style range:
@@ -58,11 +62,17 @@ final class OfflineIpDb {
     private static final String KEY_VERSION = "version";
     private static final String KEY_UPDATED_AT = "updated_at";
 
-    // DB-IP free monthly datasets (no account). IPv4 + IPv6 city editions.
-    private static final String DBIP_CITY_V4 =
+    // DB-IP free monthly City Lite dataset (no account). ONE file holds both
+    // families (IPv4 section followed by IPv6 section); there is no separate
+    // IPv6 edition URL — the old dbip-city-lite-ipv6-* URL 404s.
+    private static final String DBIP_CITY =
         "https://download.db-ip.com/free/dbip-city-lite-%s.csv.gz";
-    private static final String DBIP_CITY_V6 =
-        "https://download.db-ip.com/free/dbip-city-lite-ipv6-%s.csv.gz";
+
+    // Small offline intel feeds downloaded alongside the geo DB.
+    private static final String TOR_BULK_URL =
+        "https://check.torproject.org/torbulkexitlist";
+    private static final String IPSUM_URL =
+        "https://raw.githubusercontent.com/stamparm/ipsum/master/ipsum.txt";
 
     /** Legacy / custom single-file source kept for the repo-maintained CSV. */
     static final String DEFAULT_CUSTOM_URL =
@@ -96,7 +106,7 @@ final class OfflineIpDb {
         String m = MODE_HYBRID.equals(mode) ? MODE_HYBRID
             : MODE_OFFLINE.equals(mode) ? MODE_OFFLINE : MODE_ONLINE;
         prefs(context).edit().putString(KEY_MODE, m)
-            .putBoolean(KEY_ENABLED, !MODE_ONLINE.equals(m)).apply();
+            .putBoolean(KEY_ENABLED, !MODE_ONLINE.equals(m)).commit();
     }
 
     static boolean enabled(Context context) {
@@ -128,9 +138,138 @@ final class OfflineIpDb {
         return new File(dir(context), v6 ? "v6.idx" : "v4.idx");
     }
 
+    private static File torExitFile(Context context) {
+        return new File(dir(context), "tor-exits.txt");
+    }
+
+    private static File ipsumFile(Context context) {
+        return new File(dir(context), "ipsum.txt");
+    }
+
+    static boolean hasTorExitList(Context context) {
+        File f = torExitFile(context);
+        return f.isFile() && f.length() > 0;
+    }
+
+    static boolean hasIpsumList(Context context) {
+        File f = ipsumFile(context);
+        return f.isFile() && f.length() > 0;
+    }
+
+    private static volatile java.util.Set<String> torExitCache;
+    private static volatile long torExitCacheAt;
+    private static volatile long torExitCacheLen;
+    private static volatile java.util.Map<String, Integer> ipsumCache;
+    private static volatile long ipsumCacheAt;
+    private static volatile long ipsumCacheLen;
+
+    static boolean isTorExit(Context context, String ip) {
+        if (ip == null) return false;
+        String probe = ip.trim().toLowerCase(Locale.US);
+        if (probe.startsWith("::ffff:")) probe = probe.substring(7);
+        java.util.Set<String> set = torExitSet(context);
+        return set != null && set.contains(probe);
+    }
+
+    private static synchronized java.util.Set<String> torExitSet(Context context) {
+        File f = torExitFile(context);
+        if (!f.isFile()) return null;
+        long at = f.lastModified();
+        long len = f.length();
+        if (torExitCache != null && torExitCacheAt == at && torExitCacheLen == len) {
+            return torExitCache;
+        }
+        java.util.Set<String> set = new java.util.HashSet<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String s = line.trim().toLowerCase(Locale.US);
+                if (s.startsWith("exitnode ")) s = s.substring(9).trim();
+                if (s.length() > 0 && s.charAt(0) != '#') set.add(s);
+            }
+        } catch (Exception ignored) {
+            return torExitCache;
+        }
+        torExitCache = set;
+        torExitCacheAt = at;
+        torExitCacheLen = len;
+        return set;
+    }
+
+    static int ipsumScore(Context context, String ip) {
+        if (ip == null) return 0;
+        java.util.Map<String, Integer> map = ipsumScores(context);
+        if (map == null) return 0;
+        Integer v = map.get(ip.trim().toLowerCase(Locale.US));
+        return v == null ? 0 : v.intValue();
+    }
+
+    private static synchronized java.util.Map<String, Integer> ipsumScores(Context context) {
+        File f = ipsumFile(context);
+        if (!f.isFile()) return null;
+        long at = f.lastModified();
+        long len = f.length();
+        if (ipsumCache != null && ipsumCacheAt == at && ipsumCacheLen == len) {
+            return ipsumCache;
+        }
+        java.util.Map<String, Integer> map = new java.util.HashMap<>();
+        try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                new FileInputStream(f), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = r.readLine()) != null) {
+                String t = line.trim();
+                if (t.length() == 0 || t.startsWith("#")) continue;
+                int tab = t.indexOf('\t');
+                if (tab < 0) tab = t.indexOf(' ');
+                if (tab <= 0) continue;
+                String addr = t.substring(0, tab).trim().toLowerCase(Locale.US);
+                int score = 0;
+                try {
+                    score = Integer.parseInt(t.substring(tab + 1).trim().split("\\s+")[0]);
+                } catch (Exception ignored) {
+                }
+                if (addr.length() > 0) map.put(addr, Integer.valueOf(score));
+            }
+        } catch (Exception ignored) {
+            return ipsumCache;
+        }
+        ipsumCache = map;
+        ipsumCacheAt = at;
+        ipsumCacheLen = len;
+        return map;
+    }
+
+    private static void invalidateIntelCaches() {
+        torExitCache = null;
+        torExitCacheAt = 0L;
+        torExitCacheLen = 0L;
+        ipsumCache = null;
+        ipsumCacheAt = 0L;
+        ipsumCacheLen = 0L;
+    }
+
     static boolean hasDatabase(Context context) {
-        File d = dir(context);
-        return new File(d, "v4.idx").isFile() || new File(d, "v6.idx").isFile();
+        return familyInstalled(context, false) || familyInstalled(context, true);
+    }
+
+    /** Installed = CSV present AND a valid, complete index header for it. */
+    private static boolean familyInstalled(Context context, boolean v6) {
+        File csvFile = csv(context, v6);
+        File idx = idxFile(context, v6);
+        if (!csvFile.isFile() || csvFile.length() == 0) return false;
+        if (!idx.isFile() || idx.length() < INDEX_HEADER) return false;
+        try (RandomAccessFile raf = new RandomAccessFile(idx, "r")) {
+            if (raf.readInt() != 0x5A4E4944) return false;
+            if (raf.readInt() != 1) return false;
+            if (raf.readInt() != (v6 ? 6 : 4)) return false;
+            if (raf.readInt() != INDEX_STRIDE) return false;
+            int count = raf.readInt();
+            if (count <= 0) return false;
+            return idx.length() >= INDEX_HEADER + (long) count * 24L;
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     static long databaseSize(Context context) {
@@ -138,7 +277,9 @@ final class OfflineIpDb {
         long total = 0L;
         File[] files = d.listFiles();
         if (files != null) {
-            for (File f : files) total += f.length();
+            for (File f : files) {
+                if (!f.getName().endsWith(".tmp")) total += f.length();
+            }
         }
         return total;
     }
@@ -168,9 +309,11 @@ final class OfflineIpDb {
     }
 
     /**
-     * Download and index. With a blank {@code url}, fetches the DB-IP Lite
-     * City IPv4 + IPv6 editions for the current month (falling back one
-     * month). With a URL, downloads that single CSV (gzip ok) and splits it.
+     * Download and index. With a blank {@code url}, fetches the single DB-IP
+     * Lite City file for the current UTC month (falling back one month) —
+     * that one file contains both IPv4 and IPv6 ranges. With a URL, downloads
+     * that single CSV (gzip ok) and splits it. On success also refreshes the
+     * small intel feeds (Tor exits + IPsum) used by the offline verdict.
      */
     static boolean downloadOrUpdate(Context context, String url, ProgressListener listener) {
         try {
@@ -178,27 +321,67 @@ final class OfflineIpDb {
             if (!d.isDirectory() && !d.mkdirs()) return false;
             String custom = url == null ? "" : url.trim();
             boolean ok;
+            String usedVersion;
             if (custom.length() > 0) {
                 ok = downloadSplit(context, custom, listener);
+                usedVersion = "custom";
             } else {
                 String month = currentMonth();
                 String prev = previousMonth();
-                ok = downloadSplit(context, String.format(DBIP_CITY_V4, month), listener);
-                if (!ok) ok = downloadSplit(context, String.format(DBIP_CITY_V4, prev), listener);
-                if (ok) {
-                    boolean ok6 = downloadSplit(context, String.format(DBIP_CITY_V6, month), listener);
-                    if (!ok6) downloadSplit(context, String.format(DBIP_CITY_V6, prev), listener);
+                usedVersion = month;
+                ok = downloadSplit(context, String.format(DBIP_CITY, month), listener);
+                if (!ok) {
+                    ok = downloadSplit(context, String.format(DBIP_CITY, prev), listener);
+                    usedVersion = prev;
                 }
             }
             if (!ok) return false;
+            downloadIntelFeeds(context);
             prefs(context).edit()
                 .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
-                .putString(KEY_VERSION, currentMonth())
-                .apply();
+                .putString(KEY_VERSION, usedVersion)
+                .commit();
             invalidateCache();
+            invalidateIntelCaches();
             return true;
         } catch (Exception ignored) {
             return false;
+        }
+    }
+
+    /** Best-effort refresh of the small offline intel feeds (never fails the DB update). */
+    private static void downloadIntelFeeds(Context context) {
+        downloadTextToFile(context, TOR_BULK_URL,
+            new File(dir(context), "tor-exits.txt"));
+        downloadTextToFile(context, IPSUM_URL,
+            new File(dir(context), "ipsum.txt"));
+    }
+
+    private static void downloadTextToFile(Context context, String url, File dest) {
+        HttpURLConnection conn = null;
+        InputStream in = null;
+        File tmp = new File(dir(context), dest.getName() + ".tmp");
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(60000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("Accept", "text/plain,*/*");
+            if (conn.getResponseCode() != 200) return;
+            in = new BufferedInputStream(conn.getInputStream());
+            try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmp))) {
+                byte[] buf = new byte[1 << 15];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                out.flush();
+            }
+            if (tmp.length() > 0) promote(tmp, dest);
+        } catch (Exception ignored) {
+            tmp.delete();
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) {}
+            if (conn != null) conn.disconnect();
+            if (tmp.exists()) tmp.delete();
         }
     }
 
@@ -215,6 +398,8 @@ final class OfflineIpDb {
         IndexBuilder ib6 = null;
         File tmp4 = new File(dir(context), "v4.csv.tmp");
         File tmp6 = new File(dir(context), "v6.csv.tmp");
+        File tmpIdx4 = new File(dir(context), "v4.idx.tmp");
+        File tmpIdx6 = new File(dir(context), "v6.idx.tmp");
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setConnectTimeout(15000);
@@ -271,24 +456,28 @@ final class OfflineIpDb {
             v6.close(); v6 = null;
             reader.close();
 
-            // Promote split files + write indexes, but only for families this
-            // source actually contained — otherwise downloading IPv4 alone
-            // would wipe an existing IPv6 index (and vice versa).
-            if (ib4.entries.size() > 0) {
+            // Promote split files + indexes, but only for families this
+            // source actually contained AND whose index wrote completely —
+            // otherwise downloading IPv4 alone would wipe an existing IPv6
+            // index (and vice versa), or leave new CSV under a stale index.
+            // Success means at least one family was really indexed.
+            boolean ok4 = ib4.entries.size() > 0
+                && ib4.write(tmpIdx4, 4)
+                && familyInstalledTmp(tmpIdx4, tmp4, 4);
+            boolean ok6 = ib6.entries.size() > 0
+                && ib6.write(tmpIdx6, 6)
+                && familyInstalledTmp(tmpIdx6, tmp6, 6);
+            if (ok4) {
                 promote(tmp4, csv(context, false));
-                ib4.write(idxFile(context, false), 4);
-            } else {
-                tmp4.delete();
+                promote(tmpIdx4, idxFile(context, false));
             }
-            if (ib6.entries.size() > 0) {
+            if (ok6) {
                 promote(tmp6, csv(context, true));
-                ib6.write(idxFile(context, true), 6);
-            } else {
-                tmp6.delete();
+                promote(tmpIdx6, idxFile(context, true));
             }
             if (listener != null) listener.onProgress(total > 0 ? total : counting.count,
                 total > 0 ? total : counting.count);
-            return written > 0;
+            return ok4 || ok6;
         } catch (Exception ignored) {
             return false;
         } finally {
@@ -298,6 +487,25 @@ final class OfflineIpDb {
             if (conn != null) conn.disconnect();
             if (tmp4.exists()) tmp4.delete();
             if (tmp6.exists()) tmp6.delete();
+            if (tmpIdx4.exists()) tmpIdx4.delete();
+            if (tmpIdx6.exists()) tmpIdx6.delete();
+        }
+    }
+
+    /** Header completeness check for a just-written tmp index + its CSV. */
+    private static boolean familyInstalledTmp(File idx, File csvFile, int family) {
+        if (idx == null || csvFile == null) return false;
+        if (!idx.isFile() || idx.length() < INDEX_HEADER) return false;
+        if (!csvFile.isFile() || csvFile.length() == 0) return false;
+        try (RandomAccessFile raf = new RandomAccessFile(idx, "r")) {
+            if (raf.readInt() != 0x5A4E4944) return false;
+            if (raf.readInt() != 1) return false;
+            if (raf.readInt() != family) return false;
+            if (raf.readInt() != INDEX_STRIDE) return false;
+            int count = raf.readInt();
+            return count > 0 && idx.length() >= INDEX_HEADER + (long) count * 24L;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -322,13 +530,19 @@ final class OfflineIpDb {
 
     static boolean deleteDatabase(Context context) {
         File d = dir(context);
+        boolean ok = true;
         File[] files = d.listFiles();
         if (files != null) {
-            for (File f : files) f.delete();
+            for (File f : files) {
+                if (!f.delete() && f.exists()) ok = false;
+            }
         }
-        prefs(context).edit().remove(KEY_VERSION).remove(KEY_UPDATED_AT).apply();
+        if (ok) {
+            prefs(context).edit().remove(KEY_VERSION).remove(KEY_UPDATED_AT).commit();
+        }
         invalidateCache();
-        return true;
+        invalidateIntelCaches();
+        return ok;
     }
 
     // ── index building ────────────────────────────────────────────────────
@@ -351,14 +565,16 @@ final class OfflineIpDb {
             lineNo++;
         }
 
-        void write(File out, int family) {
+        boolean write(File out, int family) {
             if (out.exists()) out.delete();
             if (entries.isEmpty()) {
                 // Still signal presence with an empty index file.
                 try (FileOutputStream fos = new FileOutputStream(out)) {
                     writeHeader(fos, family, 0);
-                } catch (Exception ignored) {}
-                return;
+                    return true;
+                } catch (Exception ignored) {
+                    return false;
+                }
             }
             try (OutputStream os = new BufferedOutputStream(new FileOutputStream(out))) {
                 writeHeader(os, family, entries.size());
@@ -368,7 +584,9 @@ final class OfflineIpDb {
                     writeLong(os, e[2]);
                 }
                 os.flush();
+                return true;
             } catch (Exception ignored) {
+                return false;
             }
         }
 
@@ -409,30 +627,35 @@ final class OfflineIpDb {
     private static volatile Index v4Index;
     private static volatile Index v6Index;
     private static volatile long v4IndexAt, v6IndexAt;
+    private static volatile long v4IndexLen, v6IndexLen;
 
     private static void invalidateCache() {
         v4Index = null;
         v6Index = null;
         v4IndexAt = 0L;
         v6IndexAt = 0L;
+        v4IndexLen = 0L;
+        v6IndexLen = 0L;
     }
 
     private static Index loadIndex(Context context, boolean v6) {
         Index cached = v6 ? v6Index : v4Index;
         long at = v6 ? v6IndexAt : v4IndexAt;
+        long len = v6 ? v6IndexLen : v4IndexLen;
         File f = idxFile(context, v6);
-        if (cached != null && at == f.lastModified() && f.isFile()) return cached;
+        if (cached != null && at == f.lastModified() && len == f.length() && f.isFile()) return cached;
         if (!f.isFile() || f.length() < INDEX_HEADER) return null;
         Index idx = new Index();
         try (RandomAccessFile raf = new RandomAccessFile(f, "r")) {
             int magic = raf.readInt();
-            raf.readInt(); // version
-            raf.readInt(); // family
-            raf.readInt(); // stride
+            int version = raf.readInt();
+            int family = raf.readInt();
+            int stride = raf.readInt();
             int count = raf.readInt();
             if (magic != 0x5A4E4944 || count < 0) return null;
+            if (version != 1 || stride != INDEX_STRIDE || family != (v6 ? 6 : 4)) return null;
             long need = INDEX_HEADER + (long) count * 24L;
-            if (f.length() < need) count = (int) ((f.length() - INDEX_HEADER) / 24L);
+            if (f.length() < need) return null;
             idx.hi = new long[count];
             idx.lo = new long[count];
             idx.offset = new long[count];
@@ -448,9 +671,11 @@ final class OfflineIpDb {
         if (v6) {
             v6Index = idx;
             v6IndexAt = f.lastModified();
+            v6IndexLen = f.length();
         } else {
             v4Index = idx;
             v4IndexAt = f.lastModified();
+            v4IndexLen = f.length();
         }
         return idx;
     }
@@ -492,7 +717,7 @@ final class OfflineIpDb {
                     return new IpLookup.Details(
                         ip, p.country, p.code, p.region, p.city,
                         p.isp, p.asn, p.lat, p.lon, IpLookup.Source.OFFLINE,
-                        p.continent, p.area, p.postal, "", "");
+                        p.continent, p.area, p.postal, p.timezone, "");
                 }
             }
         } catch (Exception ignored) {
@@ -514,6 +739,7 @@ final class OfflineIpDb {
         String postal = "";
         String isp = "";
         String asn = "";
+        String timezone = "";
         double lat = Double.NaN;
         double lon = Double.NaN;
     }
@@ -555,6 +781,7 @@ final class OfflineIpDb {
             out.asn = field(parts, 6);
             out.lat = dbl(parts, 7);
             out.lon = dbl(parts, 8);
+            if ("ZZ".equalsIgnoreCase(out.code) || "ZZ".equalsIgnoreCase(out.country)) return null;
             return out;
         }
         // Range form.
@@ -564,17 +791,22 @@ final class OfflineIpDb {
         byte[] end = ipBytes(p1);
         if (start == null || end == null) return null;
         setRange(out, start, end);
-        if (parts.length >= 12 && isContinent(unquote(parts[2]))) {
-            // Extended DB-IP City CSV (14 cols): continent,cc,country,sub1_iso,sub1_name,sub2_iso,sub2_name,city,postal,lat,lon
+        if (parts.length >= 15 && isContinent(unquote(parts[2]))) {
+            // DB-IP Location (paid) 15 cols: start,end,continent,country_cc,
+            // stateprov_code,stateprov,district,city,zipcode,lat,lon,
+            // geoname_id,tz_offset,tz_name,weather_code
             out.continent = IpGeoApi.continentName(field(parts, 2));
-            out.code = field(parts, 4);
-            out.country = field(parts, 5);
-            out.region = field(parts, 7);
-            out.city = field(parts, 10);
-            out.area = IpGeoApi.cleanAreaPart(field(parts, 9), out.city, out.region, out.country);
-            out.postal = field(parts, 11);
-            out.lat = dbl(parts, 12);
-            out.lon = dbl(parts, 13);
+            out.code = field(parts, 3);
+            if (out.code.length() == 2) {
+                out.country = new Locale("", out.code).getDisplayCountry(Locale.US);
+            }
+            out.region = field(parts, 5);
+            out.area = IpGeoApi.cleanAreaPart(field(parts, 6), field(parts, 7), out.region, out.country);
+            out.city = field(parts, 7);
+            out.postal = field(parts, 8);
+            out.lat = dbl(parts, 9);
+            out.lon = dbl(parts, 10);
+            out.timezone = field(parts, 13);
         } else if (parts.length >= 8 && isContinent(unquote(parts[2]))) {
             // Free DB-IP City Lite CSV (8 cols): start,end,continent,country_cc,stateprov,city,lat,lon
             out.continent = IpGeoApi.continentName(field(parts, 2));
@@ -586,6 +818,15 @@ final class OfflineIpDb {
             out.city = field(parts, 5);
             out.lat = dbl(parts, 6);
             out.lon = dbl(parts, 7);
+        } else if (parts.length == 3) {
+            // DB-IP Country Lite (3 cols): start,end,country (code or name)
+            String c = field(parts, 2);
+            if (c.length() == 2) {
+                out.code = c;
+                out.country = new Locale("", c).getDisplayCountry(Locale.US);
+            } else {
+                out.country = c;
+            }
         } else if (parts.length >= 6 && isContinent(unquote(parts[2]))) {
             // Free DB-IP Country Lite CSV (6 cols): start,end,continent,country_cc
             out.continent = IpGeoApi.continentName(field(parts, 2));
@@ -598,6 +839,8 @@ final class OfflineIpDb {
             out.code = field(parts, 2);
             out.country = field(parts, 3);
         }
+        // ZZ = DB-IP placeholder for unallocated/reserved space: not a real hit.
+        if ("ZZ".equalsIgnoreCase(out.code) || "ZZ".equalsIgnoreCase(out.country)) return null;
         return out;
     }
 
@@ -667,22 +910,52 @@ final class OfflineIpDb {
             || "NA".equals(s) || "OC".equals(s) || "SA".equals(s);
     }
 
-    /** IPv4 or IPv6 literal → 16-byte big-endian (IPv4 zero-padded). */
+    /**
+     * Strict numeric IP literal → 16-byte big-endian (IPv4 zero-padded).
+     * Never resolves hostnames (the previous InetAddress.getByName parser
+     * could trigger DNS lookups on garbage/hostname input).
+     */
     private static byte[] ipBytes(String ip) {
         if (ip == null) return null;
         String s = ip.trim();
         if (s.length() == 0 || s.indexOf(' ') >= 0) return null;
-        try {
-            byte[] raw = InetAddress.getByName(s).getAddress();
-            if (raw.length == 16) return raw;
-            if (raw.length == 4) {
-                byte[] out = new byte[16];
-                System.arraycopy(raw, 0, out, 12, 4);
-                return out;
+        if (s.indexOf(':') >= 0) {
+            String expanded = IpGeoApi.expandIpv6(s);
+            if (expanded == null) return null;
+            String[] groups = expanded.split(":", -1);
+            if (groups.length != 8) return null;
+            byte[] out = new byte[16];
+            for (int i = 0; i < 8; i++) {
+                int v;
+                try {
+                    v = Integer.parseInt(groups[i], 16);
+                } catch (Exception e) {
+                    return null;
+                }
+                out[i * 2] = (byte) ((v >>> 8) & 0xFF);
+                out[i * 2 + 1] = (byte) (v & 0xFF);
             }
-        } catch (Exception ignored) {
+            return out;
         }
-        return null;
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) return null;
+        byte[] out = new byte[16];
+        for (int i = 0; i < 4; i++) {
+            String p = parts[i];
+            if (p.length() == 0 || p.length() > 3) return null;
+            for (int j = 0; j < p.length(); j++) {
+                if (!Character.isDigit(p.charAt(j))) return null;
+            }
+            int v;
+            try {
+                v = Integer.parseInt(p);
+            } catch (Exception e) {
+                return null;
+            }
+            if (v < 0 || v > 255) return null;
+            out[12 + i] = (byte) v;
+        }
+        return out;
     }
 
     private static long hi(byte[] b) {
@@ -718,13 +991,13 @@ final class OfflineIpDb {
     }
 
     private static String currentMonth() {
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
         return String.format(Locale.US, "%04d-%02d",
             c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);
     }
 
     private static String previousMonth() {
-        Calendar c = Calendar.getInstance();
+        Calendar c = Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC"));
         c.add(Calendar.MONTH, -1);
         return String.format(Locale.US, "%04d-%02d",
             c.get(Calendar.YEAR), c.get(Calendar.MONTH) + 1);

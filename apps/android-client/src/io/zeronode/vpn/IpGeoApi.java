@@ -38,6 +38,94 @@ final class IpGeoApi {
         return lookupInternal(rawIp, route, false);
     }
 
+    /**
+     * Merge ALL live geo providers field-by-field (first non-empty wins, in
+     * provider-priority order) instead of stopping at the first answer. The
+     * merged block carries a {@code provider=} attribution line.
+     */
+    static String lookupMerged(String rawIp, IpLookup.Route route) {
+        return lookupMergedInternal(rawIp, route);
+    }
+
+    private static synchronized String lookupMergedInternal(
+        String rawIp, IpLookup.Route route
+    ) {
+        String ip = FreeIpApi.normalizeIpLiteral(rawIp);
+        if (ip.length() == 0 || route == null || !looksLikeIp(ip)) {
+            return null;
+        }
+        String key = ip.toLowerCase(Locale.US);
+        Long at = CACHE_AT.get(key);
+        if (at != null && System.currentTimeMillis() - at.longValue() <= CACHE_MS) {
+            String hit = CACHE.get(key);
+            if (hit != null) {
+                if (kvGet(hit, "area").length() == 0) {
+                    String enriched = enrichBlockArea(hit, route);
+                    if (!enriched.equals(hit)) {
+                        CACHE.put(key, enriched);
+                        CACHE_AT.put(key, Long.valueOf(System.currentTimeMillis()));
+                        return enriched;
+                    }
+                }
+                return hit;
+            }
+        }
+        List<String> blocks = new ArrayList<>();
+        String b;
+        b = fromIpWhoIs(ip, route); if (b != null) blocks.add(b);
+        b = fromIpApiCom(ip, route); if (b != null) blocks.add(b);
+        b = fromIpApiCo(ip, route); if (b != null) blocks.add(b);
+        b = fromIpLocate(ip, route); if (b != null) blocks.add(b);
+        b = fromIpInfo(ip, route); if (b != null) blocks.add(b);
+        if (blocks.isEmpty()) return null;
+        String merged = mergeKvBlocks(blocks, ip);
+        if (kvGet(merged, "area").length() == 0) {
+            merged = enrichBlockArea(merged, route);
+        }
+        CACHE.put(key, merged);
+        CACHE_AT.put(key, Long.valueOf(System.currentTimeMillis()));
+        return merged;
+    }
+
+    /** First non-empty value per field across provider blocks, in order. */
+    static String mergeKvBlocks(List<String> blocks, String ip) {
+        if (blocks == null || blocks.isEmpty()) return null;
+        String[] fields = {
+            "continent", "country", "country_code", "region", "city", "area",
+            "postal", "timezone", "lat", "lon", "isp", "org", "asn",
+        };
+        Map<String, String> picked = new HashMap<>();
+        for (String f : fields) {
+            String v = "";
+            for (String block : blocks) {
+                String cand = kvGet(block, f);
+                if (cand.length() == 0 && "region".equals(f)) cand = kvGet(block, "region_name");
+                if (cand.length() > 0) {
+                    v = cand;
+                    break;
+                }
+            }
+            picked.put(f, v);
+        }
+        List<String> providers = new ArrayList<>();
+        for (String block : blocks) {
+            String p = kvGet(block, "provider");
+            if (p.length() > 0 && !providers.contains(p)) providers.add(p);
+        }
+        StringBuilder prov = new StringBuilder();
+        for (int i = 0; i < providers.size(); i++) {
+            if (i > 0) prov.append(" + ");
+            prov.append(providers.get(i));
+        }
+        return kv(ip,
+            picked.get("continent"), picked.get("country"), picked.get("country_code"),
+            picked.get("region"), picked.get("city"), picked.get("area"),
+            picked.get("postal"), picked.get("timezone"),
+            picked.get("lat"), picked.get("lon"),
+            picked.get("isp"), picked.get("org"), picked.get("asn"),
+            prov.toString());
+    }
+
     private static synchronized String lookupInternal(
         String rawIp, IpLookup.Route route, boolean enrichArea
     ) {
@@ -54,6 +142,7 @@ final class IpGeoApi {
                     String enriched = enrichBlockArea(hit, route);
                     if (!enriched.equals(hit)) {
                         CACHE.put(key, enriched);
+                        CACHE_AT.put(key, Long.valueOf(System.currentTimeMillis()));
                         return enriched;
                     }
                 }
@@ -107,7 +196,7 @@ final class IpGeoApi {
         }
         if (isp.length() == 0) isp = org;
         return kv(ip, continent, country, code, region, city, "", postal, timezone,
-            lat, lon, isp, org, asName(asnNum, org));
+            lat, lon, isp, org, asName(asnNum, org), "ipwho.is");
     }
 
     /** ip-api.com — includes district when available. */
@@ -135,8 +224,12 @@ final class IpGeoApi {
         String org = jsonPath(body, "org");
         if (isp.length() == 0) isp = org;
         String asn = jsonPath(body, "as");
+        // Blank-success responses (private/reserved ranges) must not stop the chain.
+        if (country.length() == 0 && city.length() == 0 && isp.length() == 0 && org.length() == 0) {
+            return null;
+        }
         return kv(ip, continent, country, code, region, city, area, postal, timezone,
-            jsonPath(body, "lat"), jsonPath(body, "lon"), isp, org, asn);
+            jsonPath(body, "lat"), jsonPath(body, "lon"), isp, org, asn, "ip-api.com");
     }
 
     /** ipapi.co — HTTPS fallback. */
@@ -165,7 +258,67 @@ final class IpGeoApi {
         String asn = asName(jsonPath(body, "asn"), org);
         if (country.length() == 0 && city.length() == 0 && org.length() == 0) return null;
         return kv(ip, continent, country, code, region, city, "", postal, timezone,
-            jsonPath(body, "latitude"), jsonPath(body, "longitude"), org, org, asn);
+            jsonPath(body, "latitude"), jsonPath(body, "longitude"), org, org, asn, "ipapi.co");
+    }
+
+    /** IPLocate — full geo + ASN/company, free tier. */
+    private static String fromIpLocate(String ip, IpLookup.Route route) {
+        String body = fetch(route, "https://www.iplocate.io/api/lookup/"
+            + FreeIpApi.urlEncodePath(ip));
+        return parseIpLocateBody(ip, body);
+    }
+
+    static String parseIpLocateBody(String ip, String body) {
+        if (body == null) return null;
+        String outIp = jsonPath(body, "ip");
+        if (ipDefinitelyDiffers(ip, outIp)) return null;
+        String country = jsonPath(body, "country");
+        String code = jsonPath(body, "country_code");
+        String city = jsonPath(body, "city");
+        String region = jsonPath(body, "subdivision");
+        String postal = jsonPath(body, "postal_code");
+        String timezone = jsonPath(body, "time_zone");
+        String org = jsonPath(body, "asn.name");
+        if (org.length() == 0) org = jsonPath(body, "company.name");
+        String isp = jsonPath(body, "company.name");
+        if (isp.length() == 0) isp = org;
+        String asn = asName(jsonPath(body, "asn.asn"), org);
+        if (country.length() == 0 && city.length() == 0 && org.length() == 0) return null;
+        return kv(ip, jsonPath(body, "continent"), country, code, region, city, "",
+            postal, timezone, jsonPath(body, "latitude"), jsonPath(body, "longitude"),
+            isp, org, asn, "iplocate.io");
+    }
+
+    /** IPinfo free tier — geo + org + hostname (no reputation flags). */
+    private static String fromIpInfo(String ip, IpLookup.Route route) {
+        String body = fetch(route, "https://ipinfo.io/"
+            + FreeIpApi.urlEncodePath(ip) + "/json");
+        return parseIpInfoBody(ip, body);
+    }
+
+    static String parseIpInfoBody(String ip, String body) {
+        if (body == null) return null;
+        String outIp = jsonPath(body, "ip");
+        if (ipDefinitelyDiffers(ip, outIp)) return null;
+        String code = jsonPath(body, "country");
+        String country = code.length() == 2
+            ? new java.util.Locale("", code).getDisplayCountry(java.util.Locale.US) : "";
+        String city = jsonPath(body, "city");
+        String region = jsonPath(body, "region");
+        String postal = jsonPath(body, "postal");
+        String timezone = jsonPath(body, "timezone");
+        String org = jsonPath(body, "org");
+        String lat = "";
+        String lon = "";
+        String loc = jsonPath(body, "loc");
+        int comma = loc.indexOf(',');
+        if (comma > 0) {
+            lat = loc.substring(0, comma).trim();
+            lon = loc.substring(comma + 1).trim();
+        }
+        if (country.length() == 0 && city.length() == 0 && org.length() == 0) return null;
+        return kv(ip, "", country, code, region, city, "", postal, timezone,
+            lat, lon, org, org, org, "ipinfo.io");
     }
 
     // ─── Sub-city area enrichment ────────────────────────────────────────
@@ -201,15 +354,19 @@ final class IpGeoApi {
             String photonUrl = String.format(Locale.US,
                 "https://photon.komoot.io/reverse?lat=%.6f&lon=%.6f", lat, lon);
             resolved = parsePhotonArea(fetch(route, photonUrl), city, region, country);
-            if (resolved[0].length() == 0) {
+            if (resolved[0].length() == 0 || resolved[1].length() == 0) {
                 String bdcUrl = String.format(Locale.US,
                     "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=%.6f&longitude=%.6f&localityLanguage=en",
                     lat, lon);
                 String[] bdc = parseBigDataCloudArea(fetch(route, bdcUrl), city, region, country);
-                if (bdc[0].length() > 0) resolved[0] = bdc[0];
+                if (resolved[0].length() == 0 && bdc[0].length() > 0) resolved[0] = bdc[0];
                 if (resolved[1].length() == 0 && bdc[1].length() > 0) resolved[1] = bdc[1];
             }
-            putCachedArea(coordKey, resolved);
+            // Only cache positive results: a transient network failure must
+            // not suppress the area for the whole cache window.
+            if (resolved[0].length() > 0 || resolved[1].length() > 0) {
+                putCachedArea(coordKey, resolved);
+            }
         }
 
         String area = resolved[0];
@@ -377,6 +534,15 @@ final class IpGeoApi {
         String region, String city, String area, String postal, String timezone,
         String lat, String lon, String isp, String org, String asn
     ) {
+        return kv(ip, continent, country, countryCode, region, city, area, postal,
+            timezone, lat, lon, isp, org, asn, "");
+    }
+
+    private static String kv(
+        String ip, String continent, String country, String countryCode,
+        String region, String city, String area, String postal, String timezone,
+        String lat, String lon, String isp, String org, String asn, String provider
+    ) {
         return "OK\nip=" + nz(ip)
             + "\ncontinent=" + nz(continent)
             + "\ncountry=" + nz(country)
@@ -391,7 +557,8 @@ final class IpGeoApi {
             + "\nlon=" + nz(lon)
             + "\nisp=" + nz(isp)
             + "\norg=" + nz(org)
-            + "\nasn=" + nz(asn);
+            + "\nasn=" + nz(asn)
+            + "\nprovider=" + nz(provider);
     }
 
     static String continentName(String code) {
@@ -423,12 +590,36 @@ final class IpGeoApi {
         String a = requested.trim();
         String b = returned.trim();
         if (a.equalsIgnoreCase(b)) return false;
+        if (a.indexOf(':') < 0 && b.indexOf(':') < 0) {
+            // Both IPv4 literals: a different dotted-quad is a definite mismatch.
+            if (isDottedQuad(a) && isDottedQuad(b)) return !a.equals(b);
+            return false;
+        }
         if (a.indexOf(':') >= 0 && b.indexOf(':') >= 0) {
             String ea = expandIpv6(a);
             String eb = expandIpv6(b);
             if (ea != null && eb != null) return !ea.equals(eb);
         }
         return false;
+    }
+
+    /** True for a strict dotted-quad IPv4 literal. */
+    private static boolean isDottedQuad(String s) {
+        if (s == null) return false;
+        String[] parts = s.split("\\.", -1);
+        if (parts.length != 4) return false;
+        for (String p : parts) {
+            if (p.length() == 0 || p.length() > 3) return false;
+            for (int i = 0; i < p.length(); i++) {
+                if (!Character.isDigit(p.charAt(i))) return false;
+            }
+            try {
+                if (Integer.parseInt(p) > 255) return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Expand an IPv6 literal to eight lowercase hex groups, or null. */
@@ -486,8 +677,9 @@ final class IpGeoApi {
     }
 
     static boolean looksLikeIp(String ip) {
-        if (ip == null || ip.length() < 3) return false;
+        if (ip == null || ip.length() < 2) return false;
         if (ip.indexOf('<') >= 0 || ip.indexOf(' ') >= 0) return false;
+        if (ip.startsWith("::")) return ip.indexOf(':') >= 0;
         return ip.indexOf('.') > 0 || ip.indexOf(':') > 0;
     }
 

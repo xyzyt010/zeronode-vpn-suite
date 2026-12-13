@@ -6,6 +6,12 @@ import android.content.SharedPreferences;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -424,9 +430,74 @@ final class ProfileStore {
         return Integer.toHexString(h & 0xFFFF);
     }
 
+    private static File backupFile(Context ctx) {
+        return new File(ctx.getFilesDir(), "profile-store-backup.json");
+    }
+
+    private static String readBackupRaw(Context ctx) {
+        File f = backupFile(ctx);
+        if (!f.isFile() || f.length() == 0) return null;
+        try {
+            FileInputStream in = new FileInputStream(f);
+            try {
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                return new String(out.toByteArray(), StandardCharsets.UTF_8);
+            } finally {
+                in.close();
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static void writeBackup(Context ctx, String raw) {
+        try {
+            File target = backupFile(ctx);
+            File tmp = new File(ctx.getFilesDir(), "profile-store-backup.json.tmp");
+            FileOutputStream out = new FileOutputStream(tmp);
+            try {
+                out.write(raw.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } finally {
+                out.close();
+            }
+            if (!tmp.renameTo(target)) {
+                FileOutputStream direct = new FileOutputStream(target);
+                try {
+                    direct.write(raw.getBytes(StandardCharsets.UTF_8));
+                    direct.flush();
+                } finally {
+                    direct.close();
+                }
+                tmp.delete();
+            }
+        } catch (Exception ignored) {
+            // The SharedPreferences commit below remains the primary store.
+        }
+    }
+
     private static List<Profile> loadAll(Context ctx) {
         SharedPreferences prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         String raw = prefs.getString(KEY, "[]");
+        List<Profile> fromPrefs = parseProfiles(raw);
+        String backupRaw = readBackupRaw(ctx);
+        if (backupRaw != null) {
+            List<Profile> fromBackup = parseProfiles(backupRaw);
+            if (fromBackup != null) {
+                if (fromPrefs == null || fromPrefs.size() != fromBackup.size()) {
+                    prefs.edit().putString(KEY, backupRaw).commit();
+                }
+                return fromBackup;
+            }
+        }
+        return fromPrefs != null ? fromPrefs : new ArrayList<Profile>();
+    }
+
+    private static List<Profile> parseProfiles(String raw) {
+        if (raw == null) return null;
         List<Profile> list = new ArrayList<>();
         try {
             JSONArray arr = new JSONArray(raw);
@@ -455,6 +526,7 @@ final class ProfileStore {
                 list.add(p);
             }
         } catch (Exception ignored) {
+            return null;
         }
         return list;
     }
@@ -483,9 +555,14 @@ final class ProfileStore {
             }
         } catch (Exception ignored) {
         }
+        String raw = arr.toString();
+        // Files-dir backup first (atomic replace), then synchronous prefs
+        // commit: saved connections now survive in-place updates, kills and
+        // a corrupted prefs blob (loadAll falls back to the backup file).
+        writeBackup(ctx, raw);
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY, arr.toString())
+            .putString(KEY, raw)
             .commit();
     }
 }

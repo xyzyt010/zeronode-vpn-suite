@@ -59,16 +59,16 @@ public final class GlobeView extends View {
      */
     private static final float ORBIT_DRAG = 0.0034f;
     private static final float MIN_ZOOM = 0.70f;
-    /** Maximum camera zoom — Refresh IP always flies here. */
-    public static final float MAX_ZOOM = 7.2f;
+    /** Maximum 3D camera zoom (raised ~10% from 7.2). Every location focus flies here. */
+    public static final float MAX_ZOOM = 7.9f;
     /**
      * 2D flat map limits. The map uses a "cover" fit (see
      * {@link #mapBaseScale}), so at zoom 1.0 the land spans the full height
      * and width of the view — there is never a dark bar above or below.
      */
     private static final float MAP_MIN_ZOOM = 1.0f;
-    private static final float MAP_MAX_ZOOM = 9.0f;
-    /** Matches Windows COUNTRY_FOCUS_ZOOM for city-level focus. */
+    private static final float MAP_MAX_ZOOM = 9.9f;
+    /** Legacy focus constants kept for call-site compatibility; live code uses maxZoom(). */
     private static final float COUNTRY_FOCUS_ZOOM = 2.55f;
     private static final float CITY_FOCUS_ZOOM = 2.85f;
     // The globe and the pin share cy, so keep the sphere centred and the
@@ -132,6 +132,35 @@ public final class GlobeView extends View {
     /** IPv4 shown under the pin label. */
     private String pinIp = "";
     private String pinCity = "";
+
+    /** Tap callbacks: pin/dot press and plain-map tap (for dismissing popovers). */
+    public interface OnPinTapListener {
+        void onPinTap();
+        void onGlobeTap();
+    }
+    private OnPinTapListener pinTapListener;
+    private float pinScreenX = Float.NaN;
+    private float pinScreenY = Float.NaN;
+    private float pinTapRadiusPx;
+    private float tapDownX;
+    private float tapDownY;
+    private long tapDownMs;
+    /** Solid location-dot colour: grey idle, green VPN, purple Tor (set by host). */
+    private int pinColor = 0xFF9AA3AD;
+
+    public void setOnPinTapListener(OnPinTapListener listener) {
+        pinTapListener = listener;
+    }
+
+    public void setPinColor(int color) {
+        pinColor = color;
+        invalidate();
+    }
+
+    public boolean hasPin() {
+        return !Float.isNaN(pinLat) && !Float.isNaN(pinLon)
+            && !Float.isNaN(pinScreenX) && !Float.isNaN(pinScreenY);
+    }
 
     private final Map<String, float[]> centroids = new HashMap<>();
 
@@ -690,7 +719,7 @@ public final class GlobeView extends View {
      * Prefer this over {@link #panToCountry} whenever lat/lon are available.
      */
     public void panTo(float lat, float lon, String label) {
-        panToPrecise(lat, lon, label, "", "", CITY_FOCUS_ZOOM);
+        panToPrecise(lat, lon, label, "", "", maxZoom());
     }
 
     /**
@@ -705,7 +734,7 @@ public final class GlobeView extends View {
         pinCity = cityCountry == null ? "" : cityCountry;
         String label = pinCity;
         if (label.length() == 0 && pinIp.length() > 0) label = pinIp;
-        panToPrecise(lat, lon, label, pinFlag, pinIp, MAX_ZOOM);
+        panToPrecise(lat, lon, label, pinFlag, pinIp, maxZoom());
     }
 
     public void panTo(float lat, float lon, String label, float focusZoom) {
@@ -766,12 +795,12 @@ public final class GlobeView extends View {
     }
 
     public void panToCountry(String iso2, String label) {
-        panToCountry(iso2, label, COUNTRY_FOCUS_ZOOM);
+        panToCountry(iso2, label, maxZoom());
     }
 
-    /** Country focus with an explicit zoom — refresh uses maximum zoom. */
+    /** Country focus with an explicit zoom — every focus defaults to maximum zoom. */
     public void panToCountry(String iso2, String label, float focusZoom) {
-        float zoom = Float.isNaN(focusZoom) ? COUNTRY_FOCUS_ZOOM : focusZoom;
+        float zoom = Float.isNaN(focusZoom) ? maxZoom() : focusZoom;
         if (iso2 != null && iso2.length() == 2) {
             float[] c = centroids.get(iso2.toUpperCase(Locale.US));
             if (c != null) {
@@ -796,7 +825,7 @@ public final class GlobeView extends View {
     /** Re-fly to the pin at maximum zoom — the refresh behaviour. */
     public void forcePanRefresh() {
         if (!Float.isNaN(pinLat)) {
-            panToPrecise(pinLat, pinLon, pinLabel, pinFlag, pinIp, MAX_ZOOM);
+            panToPrecise(pinLat, pinLon, pinLabel, pinFlag, pinIp, maxZoom());
         }
     }
 
@@ -1030,7 +1059,7 @@ public final class GlobeView extends View {
             // another 3/4: 1440x3200 frame = 2.3 MB cache instead of 9.2 MB.
             // We draw the cached bitmap scaled up in onDraw; borders are
             // drawn with round joins so upscaling stays crisp enough.
-            staticCache = Bitmap.createBitmap(cacheWantedW, cacheWantedH, Bitmap.Config.RGB_565);
+            staticCache = Bitmap.createBitmap(cacheWantedW, cacheWantedH, Bitmap.Config.ARGB_8888);
             staticCacheCanvas = new Canvas(staticCache);
             // Draw borders at cache resolution so projection matches blit.
             cacheW = cacheWantedW;
@@ -1117,7 +1146,7 @@ public final class GlobeView extends View {
         if (mapCacheValid && !camChanged && mapCache != null) return;
         if (mapCache == null || mapCacheW != cw || mapCacheH != ch) {
             if (mapCache != null) mapCache.recycle();
-            mapCache = Bitmap.createBitmap(cw, ch, Bitmap.Config.RGB_565);
+            mapCache = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);
             mapCacheCanvas = new Canvas(mapCache);
             mapCacheW = cw;
             mapCacheH = ch;
@@ -1229,7 +1258,7 @@ public final class GlobeView extends View {
     }
 
     private void drawPin2d(Canvas canvas, int w, float cx, float cy, float scale) {
-        if (Float.isNaN(pinLat) || Float.isNaN(pinLon)) return;
+        if (Float.isNaN(pinLat) || Float.isNaN(pinLon)) { pinScreenX = Float.NaN; pinScreenY = Float.NaN; return; }
         float dl = normLon(pinLon - mapCenterLon);
         float px = cx + dl * scale;
         float py = cy - (pinLat - mapCenterLat) * scale;
@@ -1237,14 +1266,12 @@ public final class GlobeView extends View {
         float d = density();
         long now = SystemClock.uptimeMillis();
         float breath = 0.5f + 0.5f * (float) Math.sin(now / 1000.0 * 1.7);
-        float core = (3.1f + breath * 1.75f) * d;
-        pinPaint.setColor(0x2EFFFFFF);
-        canvas.drawCircle(px, py, core * 2.05f, pinPaint);
-        pinPaint.setColor(BEACON);
+        float core = (3.6f + breath * 2.0f) * d;
+        pinScreenX = px;
+        pinScreenY = py;
+        pinTapRadiusPx = Math.max(24f * d, core * 3f);
+        pinPaint.setColor(pinColor);
         canvas.drawCircle(px, py, core, pinPaint);
-        pinPaint.setColor(0xFFFFFFFF);
-        canvas.drawCircle(px, py, Math.max(1.1f * d, core * 0.34f), pinPaint);
-        pinPaint.setColor(BEACON);
         boolean right = px < w * 0.62f;
         float textX = right ? px + 9f * d : px - 9f * d;
         labelPaint.setTextAlign(right ? Paint.Align.LEFT : Paint.Align.RIGHT);
@@ -1402,7 +1429,7 @@ public final class GlobeView extends View {
     }
 
     private void drawPinAndBadge(Canvas canvas, int w, float cx, float cy, float r) {
-        if (!isPinVisible()) return;
+        if (!isPinVisible()) { pinScreenX = Float.NaN; pinScreenY = Float.NaN; return; }
         float[] p = pinVector;
         float yt = p[0] * m10 + p[1] * m11 + p[2] * m12;
         float xt = p[0] * m00 + p[2] * m02;
@@ -1415,14 +1442,12 @@ public final class GlobeView extends View {
         // smoothly grows and shrinks (about ±28%), with only a faint static
         // halo for contrast. No expanding rings or radar-style sweeps.
         float breath = 0.5f + 0.5f * (float) Math.sin(now / 1000.0 * 1.7);
-        float core = (3.1f + breath * 1.75f) * d;
-        pinPaint.setColor(0x2EFFFFFF);
-        canvas.drawCircle(px, py, core * 2.05f, pinPaint);
-        pinPaint.setColor(BEACON);
+        float core = (3.6f + breath * 2.0f) * d;
+        pinScreenX = px;
+        pinScreenY = py;
+        pinTapRadiusPx = Math.max(24f * d, core * 3f);
+        pinPaint.setColor(pinColor);
         canvas.drawCircle(px, py, core, pinPaint);
-        pinPaint.setColor(0xFFFFFFFF);
-        canvas.drawCircle(px, py, Math.max(1.1f * d, core * 0.34f), pinPaint);
-        pinPaint.setColor(BEACON);
 
         // Compact exit chip: flag + IP sit beside the glowing dot — not a HUD.
         boolean right = px < w * 0.62f;
@@ -1481,11 +1506,46 @@ public final class GlobeView extends View {
         updateRenderingState();
     }
 
+    private boolean isPinTap(float x, float y) {
+        if (Float.isNaN(pinScreenX) || Float.isNaN(pinScreenY)) return false;
+        float dx = x - pinScreenX;
+        float dy = y - pinScreenY;
+        float r = Math.max(pinTapRadiusPx, 24f * density());
+        return dx * dx + dy * dy <= r * r;
+    }
+
+    private boolean isTapGesture(MotionEvent event) {
+        if (SystemClock.uptimeMillis() - tapDownMs > 600L) return false;
+        float dx = event.getX() - tapDownX;
+        float dy = event.getY() - tapDownY;
+        float slop = 18f * density();
+        return dx * dx + dy * dy <= slop * slop;
+    }
+
+    private void notifyMapTap(float x, float y) {
+        if (pinTapListener == null) return;
+        if (isPinTap(x, y)) pinTapListener.onPinTap();
+        else pinTapListener.onGlobeTap();
+    }
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        // Locked map: ignore map gestures, but return false so the surrounding
-        // page can still scroll when the user drags over the map.
+        int masked = event.getActionMasked();
+        if (masked == MotionEvent.ACTION_DOWN) {
+            tapDownX = event.getX();
+            tapDownY = event.getY();
+            tapDownMs = SystemClock.uptimeMillis();
+        }
+        // Locked map: ignore pan/zoom gestures so the page can still scroll,
+        // but a tap directly on the pin still opens its details popover.
         if (touchLocked) {
+            if (masked == MotionEvent.ACTION_DOWN) {
+                return isPinTap(event.getX(), event.getY());
+            }
+            if (masked == MotionEvent.ACTION_UP) {
+                if (isTapGesture(event)) notifyMapTap(event.getX(), event.getY());
+                return true;
+            }
             return false;
         }
         boolean scaleHandled = scaleDetector.onTouchEvent(event);
@@ -1596,6 +1656,11 @@ public final class GlobeView extends View {
             }
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                if (event.getActionMasked() == MotionEvent.ACTION_UP
+                    && !scaling && event.getPointerCount() == 1
+                    && isTapGesture(event)) {
+                    notifyMapTap(event.getX(), event.getY());
+                }
                 dragging = false;
                 getParent().requestDisallowInterceptTouchEvent(false);
                 requestAnim();

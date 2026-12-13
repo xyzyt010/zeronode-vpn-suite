@@ -99,11 +99,14 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "zeronode_profiles";
 
     private static final String[] PROTOCOLS = {
-        "WireGuard", "Outline", "Tor"
+        "Tor", "WireGuard", "Outline"
     };
     private static final int[] PROTOCOL_ICONS = {
-        Icons.WIREGUARD, Icons.OUTLINE, Icons.TOR
+        Icons.TOR, Icons.WIREGUARD, Icons.OUTLINE
     };
+    private static final int PROTO_TOR = 0;
+    private static final int PROTO_WIREGUARD = 1;
+    private static final int PROTO_OUTLINE = 2;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
 
@@ -132,7 +135,21 @@ public final class MainActivity extends Activity {
     private static final int MUTED_RED = 0xFFFF5B5B;
     private static final int MUTED_GREEN = 0xFF3EE07F;
     private static final int MUTED_PURPLE = 0xFFC77DFF;
-    private ImageView lockIcon;
+    private AnimatedLockView lockIcon;
+    private TextView lockStateView;
+    private LinearLayout pinDetailsCard;
+    private boolean pinDetailsExpanded;
+    private boolean torExitNoteArmed;
+    private boolean refreshIpLoading;
+    private final Runnable torExitNoteHide = new Runnable() {
+        @Override public void run() {
+            // Keep torExitNoteArmed latched so polls do not re-show the note
+            // during the same Tor connection; reset happens on disconnect.
+            if (torExitNote != null) torExitNote.setVisibility(View.GONE);
+        }
+    };
+    private View torCountryChevron;
+    private PopupWindow torCountryPopup;
     private LinearLayout lockBadge;
     private View lockStrip;
     private FrameLayout globeWrap;
@@ -262,6 +279,9 @@ public final class MainActivity extends Activity {
     protected void onCreate(Bundle state) {
         super.onCreate(state);
         applyEdgeToEdge();
+        // Read the saved tab BEFORE buildLayout (buildProtocolCard selects and
+        // persists immediately, which used to clobber the saved choice to 0).
+        protocolIndex = readSavedProtocolIndex();
         // Paint the first frame immediately — no JNI, discovery, or IP on this path
         setContentView(buildLayout());
         IconChanger.apply(this, AppearanceStore.preset(this));
@@ -717,6 +737,9 @@ public final class MainActivity extends Activity {
         SleekScrollView scroll = new SleekScrollView(this);
         homeScroller = scroll;
         scroll.setFillViewport(true);
+        // Main/home section: no scrollbar on the full screen (bars live only
+        // inside dropdowns/lists). Added in v0.4.34 per user report.
+        scroll.setBarEnabled(false);
         scroll.setBackgroundColor(0xFF121212);
         try {
             scroll.setSmoothScrollingEnabled(true);
@@ -824,10 +847,12 @@ public final class MainActivity extends Activity {
         int below = 0;
         if (homeProtocolCard != null) below += homeProtocolCard.getHeight();
         if (homeAppSelectionCard != null) below += homeAppSelectionCard.getHeight();
-        int fallback = dp(342) + topInset;
+        int fallback = dp(376) + topInset;
         int target = below > 0 ? viewport - below : fallback;
         // Keep the sphere legible on unusually short screens.
-        target = Math.max(dp(280) + topInset, target);
+        target = Math.max(dp(308) + topInset, target);
+        // Map is exactly 10% taller than the fitted viewport share (v0.4.34).
+        target = Math.round(target * 1.10f);
         ViewGroup.LayoutParams lp = globeWrap.getLayoutParams();
         if (lp != null && lp.height != target) {
             lp.height = target;
@@ -1023,9 +1048,9 @@ public final class MainActivity extends Activity {
         FrameLayout wrap = new FrameLayout(this);
         globeWrap = wrap;
         wrap.setBackgroundColor(Color.TRANSPARENT);
-        // Map vertical size reduced by 20% (428dp → 342dp) — same sphere,
-        // just a shorter frame so more content fits on screen.
-        int globeH = dp(342) + statusBarInsetPx();
+        // Map vertical size: 376dp initial frame (~10% taller than the old
+        // 342dp); fitGlobeHeight() then adds exactly 10% on top of its fit.
+        int globeH = dp(376) + statusBarInsetPx();
         LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, globeH
         );
@@ -1039,6 +1064,10 @@ public final class MainActivity extends Activity {
             if (is2d) globeView.setUse2dFallback(true);
         } catch (Exception ignored) {}
         globeView.setTouchLocked(MapSettings.locked(this));
+        globeView.setOnPinTapListener(new GlobeView.OnPinTapListener() {
+            @Override public void onPinTap() { showPinDetails(); }
+            @Override public void onGlobeTap() { hidePinDetails(); }
+        });
         wrap.addView(globeView, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -1070,6 +1099,35 @@ public final class MainActivity extends Activity {
         layersLp.rightMargin = dp(12);
         wrap.addView(torLayersOverlay, layersLp);
 
+        // Pin-tap popover (top of the map, dark translucent): short details
+        // first; tapping the card expands to the full detail set. A tap
+        // anywhere else on the map dismisses it (GlobeView callback above).
+        pinDetailsCard = new LinearLayout(this);
+        pinDetailsCard.setOrientation(LinearLayout.VERTICAL);
+        pinDetailsCard.setPadding(dp(12), dp(10), dp(12), dp(10));
+        GradientDrawable pinBg = new GradientDrawable();
+        pinBg.setCornerRadius(dp(12));
+        pinBg.setColor(0xE6121418);
+        pinBg.setStroke(dp(1), 0x33FFFFFF);
+        pinDetailsCard.setBackground(pinBg);
+        pinDetailsCard.setClickable(true);
+        pinDetailsCard.setFocusable(true);
+        pinDetailsCard.setVisibility(View.GONE);
+        pinDetailsCard.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pinDetailsExpanded = !pinDetailsExpanded;
+                renderPinDetails();
+            }
+        });
+        FrameLayout.LayoutParams pinLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        pinLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        pinLp.topMargin = statusBarInsetPx() + dp(78);
+        pinLp.leftMargin = dp(12);
+        pinLp.rightMargin = dp(12);
+        wrap.addView(pinDetailsCard, pinLp);
+
         // The exit address and flag live on the globe pin and in the IP
         // details section below — no translucent overlay bar duplicating them.
         torExitNote = new TextView(this);
@@ -1093,6 +1151,22 @@ public final class MainActivity extends Activity {
         torNoteLp.rightMargin = dp(12);
         torNoteLp.bottomMargin = dp(48);
         wrap.addView(torExitNote, torNoteLp);
+
+        // Soft grey haze across the seam between map and buttons below: a
+        // short transparent-to-background gradient so the boundary is not a
+        // hard high-contrast line. Non-interactive, sits behind the dock.
+        View seamHaze = new View(this);
+        GradientDrawable hazeBg = new GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM,
+            new int[]{0x00121212, 0xFF121212});
+        seamHaze.setBackground(hazeBg);
+        seamHaze.setClickable(false);
+        seamHaze.setFocusable(false);
+        FrameLayout.LayoutParams hazeLp = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(16)
+        );
+        hazeLp.gravity = Gravity.BOTTOM;
+        wrap.addView(seamHaze, hazeLp);
 
         LinearLayout dock = new LinearLayout(this);
         dock.setOrientation(LinearLayout.HORIZONTAL);
@@ -1137,14 +1211,29 @@ public final class MainActivity extends Activity {
         col.setClipToPadding(false);
         lockBadge = col;
 
-        lockIcon = new ImageView(this);
-        lockIcon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        lockIcon.setAdjustViewBounds(false);
+        lockIcon = new AnimatedLockView(this);
         // Bright state-coloured glyph only — no glow disc or box behind it.
-        lockIcon.setImageResource(R.drawable.ic_unlock);
-        lockIcon.setColorFilter(MUTED_RED);
+        // The shackle itself animates open/shut (see AnimatedLockView).
+        lockIcon.setTintColor(MUTED_RED);
+        lockIcon.setLocked(false, false);
         lockIcon.setContentDescription("Disconnected");
         col.addView(lockIcon, new LinearLayout.LayoutParams(dp(34), dp(34)));
+
+        // Discreet state word under the lock: "Protected" (green/purple) only
+        // while a tunnel is live, "Connecting…" while dialling, else hidden.
+        lockStateView = new TextView(this);
+        lockStateView.setTextColor(TIMER_COLOR);
+        lockStateView.setTextSize(9);
+        lockStateView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        lockStateView.setGravity(Gravity.CENTER_HORIZONTAL);
+        lockStateView.setSingleLine(true);
+        lockStateView.setIncludeFontPadding(false);
+        lockStateView.setLetterSpacing(0.08f);
+        lockStateView.setPadding(0, dp(2), 0, 0);
+        lockStateView.setVisibility(View.GONE);
+        col.addView(lockStateView, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
 
         connectionTimerView = new TextView(this);
         connectionTimerView.setText("");
@@ -1176,23 +1265,16 @@ public final class MainActivity extends Activity {
         return live ? MUTED_GREEN : MUTED_RED;
     }
 
-    /** Smooth minimal colour + icon swap (standard professional lock). */
+    /** Proper lock animation: tint + shackle swing (no icon swap, no pop). */
     private void animateCapsule(final int glyphTint, final boolean locked, final boolean tor) {
         if (lockBadge == null || lockIcon == null) return;
         lockGlyphColor = glyphTint;
         lockGlyphLocked = locked;
-        lockIcon.setImageResource(locked ? R.drawable.ic_lock : R.drawable.ic_unlock);
-        lockIcon.setColorFilter(glyphTint);
+        lockIcon.setTintColor(glyphTint);
+        lockIcon.setLocked(locked, true);
         lockIcon.setContentDescription(
             tor ? (locked ? "Tor connected" : "Tor connecting")
                 : (locked ? "Connected" : "Disconnected"));
-        // Minimal Material motion: gentle scale-in with the tint — no custom
-        // shackle mechanism, just the normal lock appearance.
-        lockIcon.setScaleX(0.92f);
-        lockIcon.setScaleY(0.92f);
-        lockIcon.setAlpha(0.65f);
-        lockIcon.animate().scaleX(1f).scaleY(1f).alpha(1f).setDuration(520)
-            .setInterpolator(new AccelerateDecelerateInterpolator()).start();
     }
 
     private View buildRefreshIpChip() {
@@ -1209,7 +1291,15 @@ public final class MainActivity extends Activity {
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { refreshPublicIp(true); }
+            @Override public void onClick(View v) {
+                if (isTorConnected() || (connecting && isTorSession())) {
+                    showTorRefreshExplanation();
+                } else if (!refreshIpLoading) {
+                    refreshPublicIp(true);
+                } else {
+                    setNotice("Refreshing IP\u2026");
+                }
+            }
         });
         refreshIpSpin = new RoundSpinnerView(this);
         refreshIpSpin.setVisibility(View.GONE);
@@ -1229,9 +1319,44 @@ public final class MainActivity extends Activity {
     }
 
     private void setRefreshLoading(boolean on) {
+        refreshIpLoading = on;
         if (refreshIpSpin != null) {
             refreshIpSpin.setVisibility(on ? View.VISIBLE : View.GONE);
         }
+        updateRefreshChipState();
+    }
+
+    /** Frozen/frosted look while Tor is up (still tappable: explains why). */
+    private void updateRefreshChipState() {
+        if (refreshIpChip == null) return;
+        boolean frozen = isTorConnected() || (connecting && isTorSession())
+            || refreshIpLoading;
+        refreshIpChip.setAlpha(frozen ? 0.45f : 1f);
+        if (refreshIpLabel != null) {
+            refreshIpLabel.setTextColor(frozen ? 0xFF8A9098 : 0xFFE8E8E8);
+        }
+    }
+
+    private void showTorRefreshExplanation() {
+        AlertDialog dialog = new AlertDialog.Builder(this,
+                android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Refresh IP unavailable under Tor")
+            .setMessage("Tor picks a new exit relay for every circuit, so there is "
+                + "no single stable address to refresh: your apparent IP can change "
+                + "on its own between apps and over time. Disconnect Tor, or use "
+                + "WireGuard / Outline, to refresh a stable exit IP.")
+            .setPositiveButton("Open Guide", new DialogInterface.OnClickListener() {
+                @Override public void onClick(DialogInterface d, int which) {
+                    openGuide();
+                }
+            })
+            .setNegativeButton("Close", null)
+            .create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(darkDialogBackground());
+        }
+        dialog.show();
+        polishDialogButtons(dialog);
     }
 
     private Button compactChip(String text, View.OnClickListener l) {
@@ -1347,7 +1472,8 @@ public final class MainActivity extends Activity {
                     ipCardExpanded.setVisibility(ipExpanded ? View.VISIBLE : View.GONE);
                 }
                 if (ipChevron != null) {
-                    ipChevron.setRotation(ipExpanded ? 180f : 0f);
+                    ipChevron.animate().rotation(ipExpanded ? 180f : 0f)
+                        .setDuration(160).start();
                 }
             }
         });
@@ -1526,26 +1652,55 @@ public final class MainActivity extends Activity {
         if (code.length() == 2) {
             countryText = country.length() > 0 ? (countryFlag(code) + " " + country) : (countryFlag(code) + " " + code);
         }
-        addDetailRow(box, "Continent", continent);
+        // Grouped, de-duplicated presentation: classification first, then
+        // location, then one combined network line, then provenance/signals.
+        if (d != null && d.verdictTitle.length() > 0) {
+            addDetailRow(box, "Classification",
+                d.verdictTitle + (d.risk > 0 ? " \u00b7 risk " + d.risk : ""));
+        }
         addDetailRow(box, "Country", countryText);
+        String cityText = city;
+        if (area.length() > 0) {
+            cityText = city.length() > 0 ? (city + " \u2014 " + area) : area;
+        }
+        addDetailRow(box, "City", cityText);
+        if (continent.length() > 0 && region.length() == 0 && city.length() == 0) {
+            addDetailRow(box, "Continent", continent);
+        }
         addDetailRow(box, "Region", region);
-        addDetailRow(box, "City", city);
-        addDetailRow(box, "Area", area);
         addDetailRow(box, "Postal", postal);
         if (d != null && !Double.isNaN(d.lat) && !Double.isNaN(d.lon) && !(d.lat == 0.0 && d.lon == 0.0)) {
             addDetailRow(box, "Coords", String.format(Locale.US, "%.4f, %.4f", d.lat, d.lon));
         }
         addDetailRow(box, "Timezone", timezone);
-        addDetailRow(box, "ISP", isp);
-        if (org.length() > 0 && !org.equalsIgnoreCase(isp)) {
-            addDetailRow(box, "Org", org);
+        if (d != null && d.hostname.length() > 0) {
+            addDetailRow(box, "Hostname", d.hostname);
         }
-        if (asn.length() > 0 && !asn.equalsIgnoreCase(isp) && !asn.equalsIgnoreCase(org)) {
-            addDetailRow(box, "ASN", asn);
+        StringBuilder net = new StringBuilder();
+        String[] netParts = {isp, org, asn};
+        for (String part : netParts) {
+            if (part == null || part.length() == 0) continue;
+            String p = part.trim();
+            if (net.length() > 0 && net.toString().toLowerCase(Locale.US).contains(p.toLowerCase(Locale.US))) {
+                continue;
+            }
+            if (net.length() > 0) net.append(" \u00b7 ");
+            net.append(p);
         }
+        addDetailRow(box, "Network", net.toString());
         if (d != null) {
-            addDetailRow(box, "Source",
-                d.source == IpLookup.Source.OFFLINE ? "On-device DB-IP" : "Live API");
+            String src = d.sourcesText;
+            if (d.source == IpLookup.Source.OFFLINE) {
+                src = src.length() > 0 ? "On-device DB-IP + intel feeds (" + src + ")"
+                    : "On-device DB-IP + intel feeds";
+            } else if (src.length() == 0) {
+                src = "Live API";
+            }
+            addDetailRow(box, "Source", src);
+            if (d.signalsText.length() > 0) {
+                addDetailRow(box, "Signals", d.signalsText);
+            }
+            addCautionLine(box, d);
         }
     }
 
@@ -1673,8 +1828,35 @@ public final class MainActivity extends Activity {
         if (globeView != null && pinIp.length() > 0) {
             globeView.setExitBadge(flag, pinIp, loc.length() > 0 ? loc : pinIp);
         }
+        boolean torNow = isTorConnected();
+        if (globeView != null) {
+            // Location dot: purple under Tor, green on a normal VPN, grey idle.
+            globeView.setPinColor(torNow ? 0xFFA855F7
+                : (vpnActive ? 0xFF3EE07F : 0xFF9AA3AD));
+        }
         if (torExitNote != null) {
-            torExitNote.setVisibility(isTorConnected() ? View.VISIBLE : View.GONE);
+            boolean torEstablished = torNow && vpnActive
+                && (isTorSession() || "tor".equals(ZeroNodeVpnService.lastKind()));
+            if (torEstablished) {
+                // Show once the circuit is established, then fade it out for
+                // good after 20 s (latched until the next Tor connection).
+                if (torExitNote.getVisibility() != View.VISIBLE && !torExitNoteArmed) {
+                    torExitNoteArmed = true;
+                    torExitNote.setVisibility(View.VISIBLE);
+                    handler.removeCallbacks(torExitNoteHide);
+                    handler.postDelayed(torExitNoteHide, 20000L);
+                }
+            } else if (!torNow) {
+                handler.removeCallbacks(torExitNoteHide);
+                torExitNoteArmed = false;
+                torExitNote.setVisibility(View.GONE);
+            } else {
+                // Tor still dialling (SOCKS up, tunnel not attached yet).
+                torExitNote.setVisibility(View.GONE);
+            }
+        }
+        if (pinDetailsCard != null && pinDetailsCard.getVisibility() == View.VISIBLE) {
+            renderPinDetails();
         }
     }
 
@@ -1689,6 +1871,163 @@ public final class MainActivity extends Activity {
             return true;
         }
         return false;
+    }
+
+    private void showPinDetails() {
+        if (pinDetailsCard == null) return;
+        pinDetailsExpanded = false;
+        renderPinDetails();
+        pinDetailsCard.setVisibility(View.VISIBLE);
+        pinDetailsCard.setAlpha(0f);
+        pinDetailsCard.animate().alpha(1f).setDuration(180).start();
+    }
+
+    private void hidePinDetails() {
+        if (pinDetailsCard == null) return;
+        if (pinDetailsCard.getVisibility() == View.VISIBLE) {
+            pinDetailsCard.setVisibility(View.GONE);
+        }
+        pinDetailsExpanded = false;
+    }
+
+    /** Short pin popover first; tap the card to expand to the full detail set. */
+    private void renderPinDetails() {
+        if (pinDetailsCard == null) return;
+        pinDetailsCard.removeAllViews();
+        IpLookup.Details d = pickDetails();
+        String ip = isIpv4Literal(publicIp) ? publicIp
+            : (publicIpV6 != null && publicIpV6.contains(":")) ? publicIpV6
+            : (d != null ? d.ip : "");
+        if (ip == null) ip = "";
+        String code = d != null && d.countryCode.length() == 2 ? d.countryCode : publicCountryCode;
+        String flag = countryFlag(code);
+        String loc = d != null && d.city.length() > 0 ? d.city
+            : (publicCity != null ? publicCity : "");
+        String country = d != null && d.country.length() > 0 ? d.country
+            : (publicCountry != null ? publicCountry : "");
+        if (loc.length() > 0 && country.length() > 0) loc = loc + ", " + country;
+        else if (loc.length() == 0) loc = country;
+
+        TextView title = new TextView(this);
+        String titleText = loc.length() > 0 ? loc : ip;
+        if (flag != null && flag.length() > 0 && !"◎".equals(flag)) {
+            titleText = flag + "  " + titleText;
+        }
+        title.setText(titleText);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(14);
+        title.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        title.setSingleLine(false);
+        pinDetailsCard.addView(title, mw());
+
+        if (isTorConnected()) {
+            TextView torLine = new TextView(this);
+            torLine.setText("Tor rotates exit IPs per circuit \u2014 this address can change on its own.");
+            torLine.setTextColor(0xFFC084FC);
+            torLine.setTextSize(11);
+            torLine.setPadding(0, dp(4), 0, dp(2));
+            pinDetailsCard.addView(torLine, mw());
+        }
+
+        addDetailRow(pinDetailsCard, "IP", ip);
+        addDetailRow(pinDetailsCard, "City", d != null ? d.city : publicCity);
+        addDetailRow(pinDetailsCard, "Country", country);
+        if (d != null && !Double.isNaN(d.lat) && !Double.isNaN(d.lon)
+            && !(d.lat == 0.0 && d.lon == 0.0)) {
+            addDetailRow(pinDetailsCard, "Coords",
+                String.format(Locale.US, "%.4f, %.4f", d.lat, d.lon));
+        }
+        if (pinDetailsExpanded && d != null) {
+            if (d.verdictTitle.length() > 0) {
+                addDetailRow(pinDetailsCard, "Classification",
+                    d.verdictTitle + (d.risk > 0 ? " \u00b7 risk " + d.risk : ""));
+            }
+            addDetailRow(pinDetailsCard, "Continent", d.continent);
+            addDetailRow(pinDetailsCard, "Region", d.region);
+            addDetailRow(pinDetailsCard, "Area", d.area);
+            addDetailRow(pinDetailsCard, "Postal", d.postal);
+            addDetailRow(pinDetailsCard, "Timezone", d.timezone);
+            if (d.hostname.length() > 0) {
+                addDetailRow(pinDetailsCard, "Hostname", d.hostname);
+            }
+            StringBuilder net = new StringBuilder();
+            String[] netParts = {d.isp, d.org, d.asn};
+            for (String part : netParts) {
+                if (part == null || part.length() == 0) continue;
+                if (net.length() > 0
+                    && net.toString().toLowerCase(Locale.US).contains(part.toLowerCase(Locale.US))) {
+                    continue;
+                }
+                if (net.length() > 0) net.append(" \u00b7 ");
+                net.append(part);
+            }
+            addDetailRow(pinDetailsCard, "Network", net.toString());
+            String src = d.sourcesText;
+            if (d.source == IpLookup.Source.OFFLINE) {
+                src = src.length() > 0 ? "On-device DB-IP + intel feeds (" + src + ")"
+                    : "On-device DB-IP + intel feeds";
+            } else if (src.length() == 0) {
+                src = "Live API";
+            }
+            addDetailRow(pinDetailsCard, "Source", src);
+            if (d.signalsText.length() > 0) {
+                addDetailRow(pinDetailsCard, "Signals", d.signalsText);
+            }
+            addCautionLine(pinDetailsCard, d);
+        }
+        TextView hint = new TextView(this);
+        hint.setText(pinDetailsExpanded
+            ? "Tap anywhere on the map to close"
+            : "Tap for full details \u00b7 tap map to close");
+        hint.setTextColor(0xFF8A9098);
+        hint.setTextSize(9);
+        hint.setPadding(0, dp(6), 0, 0);
+        pinDetailsCard.addView(hint, mw());
+    }
+
+    /** Small one-line caution (Tor/VPN/abuse intel grows here); tap opens the Guide. */
+    private void addCautionLine(LinearLayout box, IpLookup.Details d) {
+        if (box == null) return;
+        String caution = cautionTextFor(d);
+        if (caution == null || caution.length() == 0) return;
+        TextView t = new TextView(this);
+        t.setText("\u26a0 Caution: " + caution + "  Tap for Guide.");
+        t.setTextColor(0xFFFFB800);
+        t.setTextSize(10);
+        t.setPadding(0, dp(6), 0, dp(2));
+        t.setClickable(true);
+        t.setFocusable(true);
+        t.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { openGuide(); }
+        });
+        box.addView(t, mw());
+    }
+
+    private String cautionTextFor(IpLookup.Details d) {
+        if (d != null) {
+            if (d.flagAbuser) {
+                return "flagged abusive/malicious by reputation sources \u2014 expect blocks or challenges.";
+            }
+            if (d.flagTor) {
+                return "known Tor exit node \u2014 sites may challenge or block it, and it rotates per circuit.";
+            }
+            if (d.flagVpn) {
+                return "looks like a VPN exit \u2014 some sites block VPN addresses.";
+            }
+            if (d.flagProxy) {
+                return "looks like a proxy endpoint \u2014 some sites block proxy addresses.";
+            }
+            if (d.flagDatacenter) {
+                return "datacenter/hosting IP \u2014 streaming and banking sites often block these.";
+            }
+        }
+        boolean ownIp = d == null
+            || (publicIp != null && publicIp.equals(d.ip))
+            || (publicIpV6 != null && publicIpV6.equals(d.ip));
+        if (isTorConnected() && ownIp) {
+            return "Tor exit IP \u2014 sites may challenge or block it, and it rotates per circuit.";
+        }
+        return "";
     }
 
     private IpLookup.Route currentIpRoute(final boolean tunnelUp) {
@@ -1857,7 +2196,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < PROTOCOLS.length; i++) {
             final int idx = i;
             int iconKind = PROTOCOL_ICONS[i];
-            int iconColor = i == 2 ? 0xFFC084FC : 0xFFE8EAED;
+            int iconColor = i == PROTO_TOR ? 0xFFC084FC : 0xFFE8EAED;
             final ImageView icon = Icons.of(this, iconKind, iconColor);
             final TextView label = new TextView(this);
             label.setText(PROTOCOLS[i]);
@@ -1951,14 +2290,14 @@ public final class MainActivity extends Activity {
     private void selectProtocol(int idx) {
         saveCurrentFields();
         protocolIndex = idx;
-        prefs().edit().putInt("protocol_index", idx).apply();
+        prefs().edit().putInt("protocol_index", idx).commit();
         for (int i = 0; i < protocolTabs.size(); i++) {
             View tab = protocolTabs.get(i);
             TextView label = protocolTabLabels.get(i);
             GradientDrawable bg = new GradientDrawable();
             bg.setCornerRadius(dp(8));
             if (i == idx) {
-                boolean tor = i == 2;
+                boolean tor = i == PROTO_TOR;
                 bg.setColor(tor ? 0xFFA855F7 : 0xFFE8EAED);
                 label.setTextColor(tor ? Color.WHITE : Color.BLACK);
                 if (i < protocolTabIcons.size()) {
@@ -1968,7 +2307,7 @@ public final class MainActivity extends Activity {
                 bg.setColor(0xFF1E2128);
                 label.setTextColor(0xFFDDDDDD);
                 if (i < protocolTabIcons.size()) {
-                    Icons.tint(protocolTabIcons.get(i), i == 2 ? 0xFFC084FC : 0xFFE8EAED);
+                    Icons.tint(protocolTabIcons.get(i), i == PROTO_TOR ? 0xFFC084FC : 0xFFE8EAED);
                 }
             }
             tab.setBackground(bg);
@@ -1976,10 +2315,10 @@ public final class MainActivity extends Activity {
         protocolBody.removeAllViews();
         profileInput = null;
         switch (idx) {
-            case 0: fillWireGuardBody(); break;
-            case 1: fillOutlineBody(); break;
-            case 2: fillTorBody(); break;
-            default: fillWireGuardBody(); break;
+            case PROTO_TOR: fillTorBody(); break;
+            case PROTO_WIREGUARD: fillWireGuardBody(); break;
+            case PROTO_OUTLINE: fillOutlineBody(); break;
+            default: fillTorBody(); break;
         }
         // Lock all three tabs to the Tor height (Tor itself stays WRAP so it
         // never clips; the others fill exactly that space).
@@ -1989,7 +2328,7 @@ public final class MainActivity extends Activity {
                 lp = mw();
                 protocolBody.setLayoutParams(lp);
             }
-            int target = (idx == 2) ? ViewGroup.LayoutParams.WRAP_CONTENT
+            int target = (idx == PROTO_TOR) ? ViewGroup.LayoutParams.WRAP_CONTENT
                 : (torBodyHeightPx > 0 ? torBodyHeightPx
                 : ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.height = target;
@@ -1998,7 +2337,7 @@ public final class MainActivity extends Activity {
                 lp.width = ViewGroup.LayoutParams.MATCH_PARENT;
             }
             protocolBody.setLayoutParams(lp);
-            if (idx == 2) {
+            if (idx == PROTO_TOR) {
                 // Record the live Tor height (edge cases like missing lib are
                 // taller) so the others match the real open-Tor size.
                 protocolBody.post(new Runnable() {
@@ -2011,7 +2350,7 @@ public final class MainActivity extends Activity {
             }
         }
         updatePrimaryButton();
-        if (progressBar != null) progressBar.setAccent(idx == 2);
+        if (progressBar != null) progressBar.setAccent(idx == PROTO_TOR);
         updateConnectionPill(activePhase, null);
         updateTorLayers();
         refitGlobeAfterLayout();
@@ -2547,13 +2886,22 @@ public final class MainActivity extends Activity {
         layout.addView(hint, mw());
 
         final EditText nameField = singleLine("Connection name");
+        nameField.setMinHeight(dp(44));
         if (editing && existing.name != null) nameField.setText(existing.name);
-        layout.addView(nameField, mw());
+        // Explicit params: mw() alone would discard the factory margins and
+        // the content box's fixed height (the old spacing/height bug).
+        LinearLayout.LayoutParams nameLp = mw();
+        nameLp.topMargin = dp(8);
+        nameLp.bottomMargin = dp(10);
+        layout.addView(nameField, nameLp);
 
         final EditText content = scrollableProfile(addContentHint(kind), 7);
         addDialogContent = content;
         if (editing && existing.content != null) content.setText(existing.content);
-        layout.addView(wrapScrollable(content, dp(160)), mw());
+        // Content box 10% taller than before (160dp -> 176dp), 10dp clear of
+        // the connection-name field above it.
+        View contentWrap = wrapScrollable(content, dp(176));
+        layout.addView(contentWrap, mw(dp(176)));
 
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
@@ -2818,12 +3166,20 @@ public final class MainActivity extends Activity {
      * @return {@code true} when opened below the anchor, {@code false} when above
      */
     private boolean showPopupSmart(PopupWindow popup, View anchor, int contentHeightPx) {
+        // Measure the anchor's actual on-screen rect. contentHeightPx is the
+        // VISIBLE (capped) popup height, not the full expanded list: open
+        // downward whenever that visible height fits below the anchor, and
+        // only flip upward when it genuinely does not fit below.
+        android.graphics.Rect rect = new android.graphics.Rect();
+        boolean visible = anchor.getGlobalVisibleRect(rect);
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
+        int anchorTop = visible ? rect.top : loc[1];
+        int anchorBottom = visible ? rect.bottom : loc[1] + anchor.getHeight();
         int screenH = getResources().getDisplayMetrics().heightPixels;
         int gap = dp(6);
-        int below = screenH - loc[1] - anchor.getHeight() - gap - dp(8);
-        int above = loc[1] - statusBarInsetPx() - gap - dp(8);
+        int below = screenH - anchorBottom - gap - dp(8);
+        int above = anchorTop - statusBarInsetPx() - gap - dp(8);
         boolean down;
         int height;
         if (below >= contentHeightPx) {
@@ -2852,12 +3208,16 @@ public final class MainActivity extends Activity {
     private int clampPopupHeightForDirection(View anchor, int desiredHeightPx, boolean down) {
         int screenH = getResources().getDisplayMetrics().heightPixels;
         if (anchor == null) return Math.min(desiredHeightPx, screenH - dp(16));
+        android.graphics.Rect rect = new android.graphics.Rect();
+        boolean visible = anchor.getGlobalVisibleRect(rect);
         int[] loc = new int[2];
         anchor.getLocationOnScreen(loc);
+        int anchorTop = visible ? rect.top : loc[1];
+        int anchorBottom = visible ? rect.bottom : loc[1] + anchor.getHeight();
         int gap = dp(6);
         int avail = down
-            ? (screenH - loc[1] - anchor.getHeight() - gap - dp(8))
-            : (loc[1] - statusBarInsetPx() - gap - dp(8));
+            ? (screenH - anchorBottom - gap - dp(8))
+            : (anchorTop - statusBarInsetPx() - gap - dp(8));
         int cap = Math.max(dp(100), avail);
         return Math.min(Math.min(desiredHeightPx, cap), screenH - dp(16));
     }
@@ -2867,12 +3227,12 @@ public final class MainActivity extends Activity {
         p = ProfileStore.get(this, p.id);
         if (p == null) return;
         selectedProfileId = p.id;
-        prefs().edit().putString("selected_" + p.kind, p.id).apply();
+        prefs().edit().putString("selected_" + p.kind, p.id).commit();
         if (profileInput != null) profileInput.setText(p.content != null ? p.content : "");
         if (ProfileStore.KIND_WG.equals(p.kind)) {
-            prefs().edit().putString("wg_profile", p.content != null ? p.content : "").apply();
+            prefs().edit().putString("wg_profile", p.content != null ? p.content : "").commit();
         } else if (ProfileStore.KIND_OUTLINE.equals(p.kind)) {
-            prefs().edit().putString("outline_key", p.content != null ? p.content : "").apply();
+            prefs().edit().putString("outline_key", p.content != null ? p.content : "").commit();
         }
         refreshProfileDropdownLabel(p.kind);
         boolean needIp = ProfileStore.showsEndpointIp(p.kind)
@@ -2924,9 +3284,9 @@ public final class MainActivity extends Activity {
                     if (p == null) return;
                     selectedProfileId = p.id;
                     if (ProfileStore.KIND_WG.equals(kind)) {
-                        prefs().edit().putString("wg_profile", content).apply();
+                        prefs().edit().putString("wg_profile", content).commit();
                     } else if (ProfileStore.KIND_OUTLINE.equals(kind)) {
-                        prefs().edit().putString("outline_key", content).apply();
+                        prefs().edit().putString("outline_key", content).commit();
                     }
                     applySavedProfile(p, false);
                     setNotice("Saved profile: " + p.name);
@@ -3075,11 +3435,16 @@ public final class MainActivity extends Activity {
         torCountryLabel.setTextSize(14);
         torCountryLabel.setPadding(dp(12), 0, dp(8), 0);
         row.addView(torCountryLabel, new LinearLayout.LayoutParams(0, vw(), 1f));
-        row.addView(slimChevronView(), dp(18), dp(18));
+        torCountryChevron = slimChevronView();
+        row.addView(torCountryChevron, dp(18), dp(18));
         row.setContentDescription("Tor exit country: " + TorExitStore.label(country));
         row.setFocusable(true);
         row.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View view) {
+                if (torCountryPopup != null && torCountryPopup.isShowing()) {
+                    torCountryPopup.dismiss();
+                    return;
+                }
                 LinearLayout choices = new LinearLayout(MainActivity.this);
                 choices.setOrientation(LinearLayout.VERTICAL);
                 // Clear the slim read-only scrollbar without crowding ticks.
@@ -3098,6 +3463,14 @@ public final class MainActivity extends Activity {
                 popup.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
                 popup.setOutsideTouchable(true);
                 popup.setElevation(dp(12));
+                popup.setOnDismissListener(new PopupWindow.OnDismissListener() {
+                    @Override public void onDismiss() {
+                        torCountryPopup = null;
+                        if (torCountryChevron != null) {
+                            torCountryChevron.animate().rotation(0f).setDuration(160).start();
+                        }
+                    }
+                });
                 String chosen = TorExitStore.country(MainActivity.this);
                 for (final String code : TorExitStore.countries()) {
                     boolean selected = code.equals(chosen);
@@ -3130,7 +3503,7 @@ public final class MainActivity extends Activity {
                             row.addView(torCountryIcon, 0, new LinearLayout.LayoutParams(dp(26), dp(20)));
                             row.setContentDescription("Tor exit country: " + TorExitStore.label(code));
                             showCountryWarning(!code.isEmpty(), code);
-                            boolean torActive = torSocksUp || (connecting && protocolIndex == 2)
+                            boolean torActive = torSocksUp || (connecting && protocolIndex == PROTO_TOR)
                                 || (pendingVpn != null && "tor".equals(pendingVpn.kind))
                                 || (ZeroNodeVpnService.isRunning() && "tor".equals(ZeroNodeVpnService.lastKind()));
                             if (torActive || reconnectTorAfterStop) {
@@ -3144,6 +3517,10 @@ public final class MainActivity extends Activity {
                 // Scrollable list, five countries visible at a time. Include
                 // the list's own 6dp top/bottom padding so exactly five rows
                 // fit and the sixth is the only thing that scrolls.
+                torCountryPopup = popup;
+                if (torCountryChevron != null) {
+                    torCountryChevron.animate().rotation(180f).setDuration(160).start();
+                }
                 showPopupSmart(popup, row,
                     dp(12) + Math.min(5, TorExitStore.countries().length) * dp(40));
             }
@@ -3870,10 +4247,10 @@ public final class MainActivity extends Activity {
         }
         showProgressCard();
         switch (protocolIndex) {
-            case 0: connectWireGuard(); break;
-            case 1: connectOutline(); break;
-            case 2: connectTorFull(); break;
-            default: connectWireGuard(); break;
+            case PROTO_TOR: connectTorFull(); break;
+            case PROTO_WIREGUARD: connectWireGuard(); break;
+            case PROTO_OUTLINE: connectOutline(); break;
+            default: connectTorFull(); break;
         }
     }
 
@@ -3889,7 +4266,7 @@ public final class MainActivity extends Activity {
         String label;
         int bg;
         int fg;
-        if (protocolIndex == 2) {
+        if (protocolIndex == PROTO_TOR) {
             label = active ? "Disconnect Tor" : "Connect Tor";
             bg = active ? 0xFF2A2D35 : 0xFFA855F7;
             fg = Color.WHITE;
@@ -3909,7 +4286,7 @@ public final class MainActivity extends Activity {
             showAddConnectionDialog(ProfileStore.KIND_WG);
             return;
         }
-        prefs().edit().putString("wg_profile", conf).apply();
+        prefs().edit().putString("wg_profile", conf).commit();
         // Auto-save as named profile (Windows-like)
         ProfileStore.Profile auto = ProfileStore.save(
             this, selectedProfileId.length() > 0 ? selectedProfileId : null,
@@ -3976,7 +4353,7 @@ public final class MainActivity extends Activity {
             showAddConnectionDialog(ProfileStore.KIND_OUTLINE);
             return;
         }
-        prefs().edit().putString("outline_key", key).apply();
+        prefs().edit().putString("outline_key", key).commit();
         ProfileStore.Profile auto = ProfileStore.save(
             this, selectedProfileId.length() > 0 ? selectedProfileId : null,
             ProfileStore.KIND_OUTLINE, null, key, "", "", ""
@@ -4214,6 +4591,9 @@ public final class MainActivity extends Activity {
                         vpnActive = false;
                         torSocksUp = false;
                         torSocksPort = 0;
+                        lastTorBootPct = -1;
+                        handler.removeCallbacks(torExitNoteHide);
+                        torExitNoteArmed = false;
                         pendingVpn = null;
                         clearPendingVpnPersist();
                         activeServerId = null;
@@ -4326,7 +4706,7 @@ public final class MainActivity extends Activity {
         } else if (lower.contains("outline") || lower.contains("ss://") || lower.endsWith(".json")) {
             importTarget = "outline";
         } else {
-            importTarget = protocolIndex == 1 ? "outline" : "wg";
+            importTarget = protocolIndex == PROTO_OUTLINE ? "outline" : "wg";
         }
     }
 
@@ -4338,13 +4718,13 @@ public final class MainActivity extends Activity {
             if ("outline".equals(importTarget)) detected = ProfileStore.KIND_OUTLINE;
             else detected = ProfileStore.KIND_WG;
         }
-        int targetIdx = 0;
+        int targetIdx = PROTO_WIREGUARD;
         String target = "wg";
         if (ProfileStore.KIND_OUTLINE.equals(detected)) {
-            targetIdx = 1;
+            targetIdx = PROTO_OUTLINE;
             target = "outline";
         } else {
-            targetIdx = 0;
+            targetIdx = PROTO_WIREGUARD;
             target = "wg";
         }
         importTarget = target;
@@ -5094,7 +5474,7 @@ public final class MainActivity extends Activity {
                     } else if (publicCountryCode.length() == 2) {
                         globeView.setExitBadge(flag, publicIp, locLabel);
                         globeView.panToCountry(publicCountryCode, locLabel.length() > 0
-                            ? locLabel : publicIp, GlobeView.MAX_ZOOM);
+                            ? locLabel : publicIp);
                     } else {
                         globeView.setExitBadge(flag, publicIp, locLabel);
                     }
@@ -5158,7 +5538,7 @@ public final class MainActivity extends Activity {
                     } else if (forcePan && publicCountryCode.length() == 2) {
                         globeView.setExitBadge(flag6, publicIpV6, label6);
                         globeView.panToCountry(publicCountryCode,
-                            label6.length() > 0 ? label6 : publicIpV6, GlobeView.MAX_ZOOM);
+                            label6.length() > 0 ? label6 : publicIpV6);
                     } else {
                         globeView.setExitBadge(flag6, publicIpV6, label6);
                     }
@@ -5936,7 +6316,7 @@ public final class MainActivity extends Activity {
             .putString("pending_client", p.clientAddress)
             .putString("pending_dns", p.dns)
             .putBoolean("pending_valid", true)
-            .apply();
+            .commit();
     }
 
     private void clearPendingVpnPersist() {
@@ -6190,11 +6570,15 @@ public final class MainActivity extends Activity {
     private void setProgressUi(String stage, float fraction, String detail) {
         // Monotonic while connecting
         float f = Math.max(0f, Math.min(1f, fraction));
-        if (connecting || vpnActive || torSocksUp) {
+        if (isTorSession()) {
+            // Tor has no 1-100% bar (the 3-node circuit pill is its progress).
+            hideProgressCardNow();
+        } else if (connecting || vpnActive || torSocksUp) {
             targetProgress = Math.max(targetProgress, f);
             if (f < 0.995f) showProgressCard();
         } else {
             targetProgress = f;
+            if (f <= 0f) hideProgressCardNow();
         }
         if (progressLabel != null) {
             if (detail != null) progressLabel.setText(stage + " · " + detail);
@@ -6232,10 +6616,15 @@ public final class MainActivity extends Activity {
             }
             if (torSocksUp) return true;
         }
-        return protocolIndex == 2;
+        return protocolIndex == PROTO_TOR;
     }
 
     private void showProgressCard() {
+        if (progressCard == null) return;
+        if (isTorSession()) {
+            hideProgressCardNow();
+            return;
+        }
         handler.removeCallbacks(hideProgressAfterSuccess);
         progressHideArmed = false;
         if (progressCard == null) return;
@@ -6250,6 +6639,14 @@ public final class MainActivity extends Activity {
             progressCard.setVisibility(View.VISIBLE);
         }
         progressCard.animate().alpha(1f).setDuration(180).start();
+    }
+
+    private void hideProgressCardNow() {
+        cancelProgressHide();
+        if (progressCard == null) return;
+        progressCard.animate().cancel();
+        progressCard.setAlpha(0f);
+        progressCard.setVisibility(View.GONE);
     }
 
     private void cancelProgressHide() {
@@ -6299,7 +6696,21 @@ public final class MainActivity extends Activity {
                     : (locked ? "Connected" : "Disconnected"));
             }
             startLockPulse(connecting);
+            if (lockStateView != null) {
+                if (locked) {
+                    lockStateView.setText(tor ? "\u25cf Protected \u00b7 Tor" : "\u25cf Protected");
+                    lockStateView.setTextColor(tor ? MUTED_PURPLE : MUTED_GREEN);
+                    lockStateView.setVisibility(View.VISIBLE);
+                } else if (connecting) {
+                    lockStateView.setText(tor ? "\u25cf Connecting Tor" : "\u25cf Connecting");
+                    lockStateView.setTextColor(tor ? MUTED_PURPLE : MUTED_RED);
+                    lockStateView.setVisibility(View.VISIBLE);
+                } else {
+                    lockStateView.setVisibility(View.GONE);
+                }
+            }
         }
+        updateRefreshChipState();
         if (connectionPill != null) {
             connectionPill.setVisibility(View.GONE);
         }
@@ -6321,14 +6732,14 @@ public final class MainActivity extends Activity {
         if ("connected".equals(phase)) {
             SharedPreferences p = prefs();
             if (p.getLong(KEY_CONNECTED_AT, 0L) <= 0L) {
-                p.edit().putLong(KEY_CONNECTED_AT, System.currentTimeMillis()).apply();
+                p.edit().putLong(KEY_CONNECTED_AT, System.currentTimeMillis()).commit();
             }
             startConnectionTimer();
         } else if ("disconnected".equals(phase) || "error".equals(phase)) {
             // Keep the recorded start instant while the tunnel is still up —
             // the activity can be rebuilt before the service state arrives.
             if (!ZeroNodeVpnService.isRunning()) {
-                prefs().edit().remove(KEY_CONNECTED_AT).apply();
+                prefs().edit().remove(KEY_CONNECTED_AT).commit();
             }
             stopConnectionTimer();
         }
@@ -6443,14 +6854,37 @@ public final class MainActivity extends Activity {
         return getSharedPreferences(PREFS, MODE_PRIVATE);
     }
 
+    /**
+     * Saved protocol tab, with the one-time v0.4.34 order remap. Old stored
+     * values went through the legacy restore mapping (0=WireGuard,
+     * 1=Outline, 2=Tor); new order is Tor=0, WireGuard=1, Outline=2. A fresh
+     * install (no stored value) defaults to Tor.
+     */
+    private int readSavedProtocolIndex() {
+        SharedPreferences p = prefs();
+        if (!p.contains("protocol_index")) {
+            p.edit().putBoolean("protocol_order_v434_migrated", true).commit();
+            return PROTO_TOR;
+        }
+        int idx = p.getInt("protocol_index", PROTO_TOR);
+        if (!p.getBoolean("protocol_order_v434_migrated", false)) {
+            int old;
+            if (idx == 1) old = 0;
+            else if (idx == 2) old = 1;
+            else if (idx >= 3) old = 2;
+            else old = idx;
+            idx = old == 0 ? PROTO_WIREGUARD
+                : old == 1 ? PROTO_OUTLINE : PROTO_TOR;
+            p.edit().putInt("protocol_index", idx)
+                .putBoolean("protocol_order_v434_migrated", true).commit();
+        }
+        if (idx < 0 || idx >= PROTOCOLS.length) idx = PROTO_TOR;
+        return idx;
+    }
+
     private void restoreSavedProtocol() {
         migrateLegacyProfilesOnce();
-        int idx = prefs().getInt("protocol_index", 0);
-        // Old tabs: 0 WG, 1 OpenVPN, 2 Outline, 3 Tor
-        if (idx == 1) idx = 0;
-        else if (idx == 2) idx = 1;
-        else if (idx >= 3) idx = 2;
-        if (idx < 0 || idx >= PROTOCOLS.length) idx = 0;
+        int idx = readSavedProtocolIndex();
         if (idx != protocolIndex) selectProtocol(idx);
     }
 
@@ -6468,17 +6902,17 @@ public final class MainActivity extends Activity {
             ProfileStore.save(this, null, ProfileStore.KIND_OUTLINE, "Imported Outline", ol, "", "", "");
         }
         // PPTP intentionally not migrated — removed from Android client
-        ed.putBoolean("profile_db_migrated_v1", true).apply();
+        ed.putBoolean("profile_db_migrated_v1", true).commit();
     }
 
     private void saveCurrentFields() {
         SharedPreferences.Editor ed = prefs().edit();
-        if (protocolIndex == 0 && profileInput != null) {
+        if (protocolIndex == PROTO_WIREGUARD && profileInput != null) {
             ed.putString("wg_profile", textOf(profileInput));
-        } else if (protocolIndex == 1 && profileInput != null) {
+        } else if (protocolIndex == PROTO_OUTLINE && profileInput != null) {
             ed.putString("outline_key", textOf(profileInput));
         }
-        ed.apply();
+        ed.commit();
     }
 
     private File writeTempProfile(String name, String content) {

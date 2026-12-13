@@ -50,6 +50,7 @@ final class SettingsScreen {
 
         SleekScrollView scroller = new SleekScrollView(a);
         scroller.setFillViewport(true);
+        scroller.setBarEnabled(false);
         LinearLayout body = new LinearLayout(a);
         body.setOrientation(LinearLayout.VERTICAL);
         body.setPadding(0, 0, a.dp(10), 0);
@@ -384,7 +385,7 @@ final class SettingsScreen {
     private static View ipLookupCard(final MainActivity a) {
         LinearLayout card = section(a);
         card.addView(sectionTitle(a, "IP lookup", 0xFFE8EAED), mw());
-        card.addView(muted(a, "Offline: DB-IP Lite City CSV, IPv4 + IPv6. Online: ipwho.is \u2192 ip-api.com \u2192 ipapi.co (the desktop client's services)."), mw());
+        card.addView(muted(a, "Offline: DB-IP Lite City (one file, IPv4 + IPv6) + downloaded intel feeds. Online: merged geo from ipwho.is, ip-api, ipapi.co, IPLocate, IPinfo & FreeIPAPI, plus a parallel reputation fan-out (ProxyCheck, Shodan, DNSBLs, Tor exit list\u2026)."), mw());
 
         final LinearLayout modes = new LinearLayout(a);
         modes.setOrientation(LinearLayout.HORIZONTAL);
@@ -413,7 +414,7 @@ final class SettingsScreen {
         dlp.topMargin = a.dp(4);
         card.addView(disk, dlp);
 
-        final TextView src = muted(a, "Source: download.db-ip.com \u00b7 dbip-city-lite-YYYY-MM.csv.gz (IPv4) + dbip-city-lite-ipv6-YYYY-MM.csv.gz (IPv6)");
+        final TextView src = muted(a, "Source: download.db-ip.com \u00b7 dbip-city-lite-YYYY-MM.csv.gz (single file: IPv4 + IPv6 sections) + check.torproject.org/torbulkexitlist + IPsum");
         src.setTextColor(0xFF8A9098);
         LinearLayout.LayoutParams srclp = mw();
         srclp.topMargin = a.dp(2);
@@ -446,7 +447,7 @@ final class SettingsScreen {
                 disk.setText(has
                     ? "On-device size: " + OfflineIpDb.databaseSizeText(a)
                       + ". Delete any time; it is never re-downloaded unless you ask."
-                    : "Storage: DB-IP City Lite is ~25\u201335 MB per family (~60\u201390 MB on disk). Nothing is kept until you tap Download.");
+                    : "Storage: one ~85 MB download unpacks to ~670 MB on disk (CSV lines + indexes + intel feeds). Nothing is kept until you tap Download.");
             }
         };
         View.OnClickListener modeClick = new View.OnClickListener() {

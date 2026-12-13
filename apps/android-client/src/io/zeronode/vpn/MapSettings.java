@@ -16,7 +16,7 @@ final class MapSettings {
     }
 
     static void setLocked(Context context, boolean locked) {
-        prefs(context).edit().putBoolean(KEY_LOCKED, locked).apply();
+        prefs(context).edit().putBoolean(KEY_LOCKED, locked).commit();
     }
 
     private static SharedPreferences prefs(Context context) {

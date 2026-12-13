@@ -22,7 +22,7 @@ final class OnboardingScreen {
     }
 
     static void markDone(MainActivity a) {
-        a.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_DONE, true).apply();
+        a.getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_DONE, true).commit();
     }
 
     static View build(final MainActivity a) {
@@ -48,9 +48,9 @@ final class OnboardingScreen {
             "Protection, disguise & guide"
         };
         final String[] bodies = {
-            "A lean, multi-protocol VPN for Android. WireGuard, Outline (Shadowsocks), and built-in Tor on one screen.",
-            "Switch between WireGuard (.conf), Outline (ss:// keys), or Tor (built-in expert bundle with exit countries and bridges).",
-            "Tap Connect, watch the lock turn green (VPN) or purple (Tor), then tap Refresh IP. Tap the IP card to view full IPv4, full IPv6, and city/area details.",
+            "A lean, multi-protocol VPN for Android. Built-in Tor, WireGuard, and Outline (Shadowsocks) on one screen.",
+            "Tor (built-in expert bundle with exit countries and bridges) is first and the default; switch to WireGuard (.conf) or Outline (ss:// keys) any time.",
+            "Tap Connect and watch the padlock shackle swing shut — green (VPN) or purple (Tor) — then tap Refresh IP (frozen by design under Tor). Tap the map dot or the IP card for full IPv4, full IPv6, and city/area details.",
             "Use App protection to choose which apps use the tunnel. Open Settings for Map lock, App look (ZeroNode, Weather, Garden), Tor bridges, Offline IP DB, and the full Guide."
         };
         final int[][] colors = {

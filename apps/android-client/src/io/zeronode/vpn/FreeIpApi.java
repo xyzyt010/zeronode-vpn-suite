@@ -72,7 +72,11 @@ final class FreeIpApi {
      * requested one (when an IP was requested).
      */
     static String parseBody(String body, String expectedIp) throws Exception {
-        if (body == null || !body.startsWith("{")) throw new Exception("unexpected response");
+        if (body == null) throw new Exception("unexpected response");
+        String trimmed = body.startsWith("\ufeff") ? body.substring(1) : body;
+        trimmed = trimmed.trim();
+        if (!trimmed.startsWith("{")) throw new Exception("unexpected response");
+        body = trimmed;
         String respIp = normalizeIpLiteral(jsonStr(body, "ipAddress"));
         if (respIp.isEmpty() || !looksLikeIp(respIp)) throw new Exception("missing ipAddress");
         String expected = normalizeIpLiteral(expectedIp);
@@ -139,8 +143,9 @@ final class FreeIpApi {
     }
 
     private static boolean looksLikeIp(String ip) {
-        if (ip == null || ip.length() < 3) return false;
+        if (ip == null || ip.length() < 2) return false;
         if (ip.indexOf('<') >= 0 || ip.indexOf(' ') >= 0) return false;
+        if (ip.startsWith("::")) return ip.indexOf(':') >= 0;
         return ip.indexOf('.') > 0 || ip.indexOf(':') > 0;
     }
 

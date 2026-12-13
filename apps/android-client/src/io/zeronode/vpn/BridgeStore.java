@@ -46,7 +46,7 @@ final class BridgeStore {
         if (!MODE_OFF.equals(mode) && !MODE_OBFS4.equals(mode) && !MODE_SNOWFLAKE.equals(mode)) {
             throw new IllegalArgumentException("Unsupported bridge mode");
         }
-        prefs(ctx).edit().putString(KEY_MODE, mode).apply();
+        prefs(ctx).edit().putString(KEY_MODE, mode).commit();
     }
 
     static String customLines(Context ctx) {
@@ -57,7 +57,7 @@ final class BridgeStore {
     static void setCustomLines(Context ctx, String lines) {
         String value = lines == null ? "" : lines;
         parseObfs4(value);
-        prefs(ctx).edit().putString(KEY_CUSTOM, value).apply();
+        prefs(ctx).edit().putString(KEY_CUSTOM, value).commit();
     }
 
     static String summary(Context ctx) {
