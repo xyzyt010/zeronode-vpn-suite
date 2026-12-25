@@ -2,6 +2,7 @@ mod elevation;
 mod outline_tunnel;
 mod pptp_tunnel;
 mod proxy;
+mod runtime;
 mod silent_cmd;
 mod tor_tunnel;
 mod wireguard_tunnel;
@@ -10,6 +11,10 @@ pub use elevation::{
     exit_after_relaunch, is_elevated, relaunch_elevated, relaunch_elevated_with_args,
 };
 pub use proxy::{proxy_apply, proxy_disable_all};
+pub use runtime::{
+    ensure_pptp_support, ensure_runtime, find_helper_exe, is_wintun_ready, load_wintun,
+    runtime_bin_dir, stage_wintun_in, wintun_dll_path,
+};
 pub use outline_tunnel::{
     find_sslocal, is_outline_embedded, is_outline_running, outline_socks_port, start_outline,
     stop_outline,
@@ -880,7 +885,7 @@ fn compact_sc_output(output: &str) -> String {
         .join(" ")
 }
 
-fn current_exe_dir() -> Option<PathBuf> {
+pub fn current_exe_dir() -> Option<PathBuf> {
     env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(ToOwned::to_owned))
