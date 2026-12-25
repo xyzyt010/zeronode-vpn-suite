@@ -167,8 +167,6 @@ jobs:
           & $iscc "/DMyAppVersion=$ver" "/DArch=arm64" "/DStageDir=..\dist\win-installer-arm64" "tools\installer-client-ci.iss"
           if ($LASTEXITCODE -ne 0) { throw "ISCC arm64 failed with exit $LASTEXITCODE" }
 
-          New-Item -ItemType Directory -Force -Path dist/installers | Out-Null
-          Copy-Item -Path "dist/installers/*.exe" -Destination "dist/installers/" -Force
           Get-ChildItem dist/installers
           Get-FileHash dist/installers/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Out-File dist/installers/SHA256SUMS -Encoding ascii
 
