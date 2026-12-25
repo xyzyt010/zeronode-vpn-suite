@@ -19,6 +19,11 @@ jobs:
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Prepare target dirs (ipstack build script copies wintun.dll into examples/)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/debug/examples, target/release/examples | Out-Null
+
       - name: Check (fast fail on UI errors)
         run: cargo check -p vpn-client -p vpn-suite-core
 
@@ -51,6 +56,11 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-pc-windows-msvc
+
+      - name: Prepare target dirs (ipstack build script copies wintun.dll into examples/)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path target/aarch64-pc-windows-msvc/debug/examples, target/aarch64-pc-windows-msvc/release/examples | Out-Null
 
       - name: Check (fast fail on UI errors)
         run: cargo check -p vpn-client -p vpn-suite-core --target aarch64-pc-windows-msvc
