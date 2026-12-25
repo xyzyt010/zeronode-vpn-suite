@@ -11,6 +11,7 @@ pub mod wireguard;
 pub mod openvpn;
 pub mod outline;
 pub mod pptp;
+pub mod proxy;
 pub mod geoip;
 
 use std::time::{SystemTime, UNIX_EPOCH};

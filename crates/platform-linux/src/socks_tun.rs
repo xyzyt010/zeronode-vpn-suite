@@ -12,7 +12,10 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 
 #[cfg(target_os = "linux")]
-use tun2proxy::{general_run_async, ArgDns, ArgProxy, Args, CancellationToken, ProxyType, DEFAULT_MTU};
+use tun2proxy::{
+    general_run_async, ArgDns, ArgProxy, Args, CancellationToken, ProxyType, UserKey,
+    DEFAULT_MTU,
+};
 
 #[cfg(target_os = "linux")]
 static SOCKS_TUNNEL: OnceLock<Mutex<Option<SocksTunnelHandle>>> = OnceLock::new();
@@ -100,7 +103,24 @@ pub fn start_socks_system_tunnel(
 ) -> Result<()> {
     #[cfg(target_os = "linux")]
     {
-        start_socks_system_tunnel_inner(socks_port, tun_name, extra_bypass, None)
+        let proxy = ArgProxy {
+            proxy_type: ProxyType::Socks5,
+            addr: SocketAddr::from(([127, 0, 0, 1], socks_port)),
+            credentials: None,
+        };
+        let dns = if tun_name == "ZeroNodeTor" {
+            ArgDns::Virtual
+        } else {
+            ArgDns::OverTcp
+        };
+        start_socks_system_tunnel_inner(
+            proxy,
+            tun_name,
+            extra_bypass,
+            None,
+            dns,
+            Some(socks_port),
+        )
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -109,16 +129,85 @@ pub fn start_socks_system_tunnel(
     }
 }
 
+/// Route all system traffic through a REMOTE plain proxy (SOCKS4 / SOCKS5 /
+/// HTTP / HTTPS) using TUN + tun2proxy — the same engine Tor and Outline
+/// use, pointed at the proxy's host:port instead of 127.0.0.1.
+///
+/// This is what makes a proxy profile behave like a VPN: L3 traffic from
+/// every app leaves via the proxy host, so IP-check sites show the proxy's
+/// IP. `extra_bypass` CIDRs stay direct; the proxy server itself is always
+/// bypassed (anti-loop). Credentials are session-only (never logged).
+pub fn start_proxy_system_tunnel(
+    host: &str,
+    port: u16,
+    proxy_type: ProxyType,
+    username: Option<&str>,
+    password: Option<&str>,
+    extra_bypass: &[String],
+) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if host.trim().is_empty() || port == 0 {
+            anyhow::bail!("proxy host/port is empty");
+        }
+        // Resolve now (TUN bypass needs numeric /32s, and this fails fast
+        // on typos instead of mid-tunnel).
+        let addr = format!("{host}:{port}")
+            .to_socket_addrs()
+            .context("failed to resolve proxy host")?
+            .find(|a| a.is_ipv4())
+            .or_else(|| {
+                format!("{host}:{port}")
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut it| it.next())
+            })
+            .context("proxy host has no usable address")?;
+        let credentials = match (username, password) {
+            (Some(u), Some(p)) if !u.is_empty() => Some(UserKey::new(u, p)),
+            (Some(u), None) if !u.is_empty() => Some(UserKey::new(u, "")),
+            _ => None,
+        };
+        let proxy = ArgProxy {
+            proxy_type,
+            addr,
+            credentials,
+        };
+        // The proxy server must stay on the physical path or the TUN eats
+        // its own upstream (total blackhole — the "no internet" report).
+        let mut bypass: Vec<String> = extra_bypass.to_vec();
+        bypass.extend(resolve_server_bypass_cidrs(host));
+        tunnel_log(&format!(
+            "start_proxy_system_tunnel: {host}:{port} type={proxy_type:?} tun=ZeroNodeProxy"
+        ));
+        start_socks_system_tunnel_inner(
+            proxy,
+            "ZeroNodeProxy",
+            &bypass,
+            None,
+            ArgDns::OverTcp,
+            None,
+        )
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (host, port, proxy_type, username, password, extra_bypass);
+        anyhow::bail!("proxy system tunnel is only available on Linux");
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn start_socks_system_tunnel_inner(
-    socks_port: u16,
+    proxy: ArgProxy,
     tun_name: &str,
     extra_bypass: &[String],
     source_ip: Option<String>,
+    dns: ArgDns,
+    gsettings_socks_port: Option<u16>,
 ) -> Result<()> {
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (socks_port, tun_name, extra_bypass, source_ip);
+        let _ = (proxy, tun_name, extra_bypass, source_ip, dns, gsettings_socks_port);
         anyhow::bail!("SOCKS system tunnel is only available on Linux");
     }
     #[cfg(target_os = "linux")]
@@ -130,34 +219,22 @@ fn start_socks_system_tunnel_inner(
         }
 
         tunnel_log(&format!(
-            "start_socks_system_tunnel: socks=127.0.0.1:{socks_port} tun={tun_name}"
+            "start_socks_system_tunnel: proxy={} tun={tun_name}",
+            proxy.addr
         ));
 
         if !std::path::Path::new("/dev/net/tun").exists() {
             anyhow::bail!("/dev/net/tun not available; load tun module with: sudo modprobe tun");
         }
 
-        let proxy = ArgProxy {
-            proxy_type: ProxyType::Socks5,
-            addr: SocketAddr::from(([127, 0, 0, 1], socks_port)),
-            credentials: None,
-        };
-
         let mut args = Args::default();
         args.proxy = proxy;
         args.tun = Some(tun_name.to_string());
         args.setup = true;
-        // For Tor the exit cannot reliably reach external DNS like 8.8.8.8:53
-        // (many exits block port 53). Use Virtual DNS so every hostname gets
-        // a fake 198.18.x.y that tun2proxy maps back to the domain and
-        // connects via SOCKS5h — Tor then resolves via its own DNS. For
-        // non-Tor tunnels (Outline/Shadowsocks) the remote can reach 8.8.8.8
-        // so OverTcp is fine.
-        if tun_name == "ZeroNodeTor" {
-            args.dns = ArgDns::Virtual;
-        } else {
-            args.dns = ArgDns::OverTcp;
-        }
+        // DNS mode is caller-chosen: Tor exits often block port 53, so Tor
+        // uses Virtual DNS (fake 198.18.x.y mapped back to the domain);
+        // direct proxies can usually reach public resolvers, so OverTcp.
+        args.dns = dns;
         args.ipv6_enabled = false;
 
         let mut bypass = vec![
@@ -210,10 +287,10 @@ fn start_socks_system_tunnel_inner(
 
         // Enable GNOME system proxy for apps that respect gsettings (browser, etc.)
         // Only for Tor where we want true system-wide + proxy visibility.
-        let proxy_guard = if tun_name == "ZeroNodeTor" {
-            crate::system_proxy::enable(socks_port)
-        } else {
-            None
+        // (Plain-proxy callers apply their own gsettings on the GUI side.)
+        let proxy_guard = match gsettings_socks_port {
+            Some(port) if tun_name == "ZeroNodeTor" => crate::system_proxy::enable(port),
+            _ => None,
         };
 
         {
@@ -535,7 +612,19 @@ pub fn start_tor_system_tunnel(socks_port: u16, outbound_ip: Option<String>) -> 
             );
         }
         let handle_source_ip = outbound_ip.filter(|s| !s.is_empty() && have_source);
-        start_socks_system_tunnel_inner(socks_port, "ZeroNodeTor", &bypass, handle_source_ip)
+        let proxy = ArgProxy {
+            proxy_type: ProxyType::Socks5,
+            addr: SocketAddr::from(([127, 0, 0, 1], socks_port)),
+            credentials: None,
+        };
+        start_socks_system_tunnel_inner(
+            proxy,
+            "ZeroNodeTor",
+            &bypass,
+            handle_source_ip,
+            ArgDns::Virtual,
+            Some(socks_port),
+        )
     }
 }
 

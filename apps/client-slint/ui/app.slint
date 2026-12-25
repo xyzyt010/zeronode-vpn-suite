@@ -1,0 +1,926 @@
+import {
+    Theme, Icons, ProtocolProfileItem, ServerOptionItem, SplitAppItem,
+    LiveRowItem, MapPinBadgeItem, MapBeaconLabelItem, MapCountryLabelItem,
+    InterfaceItem, IpSelectItem, PinConnDetailItem,
+} from "theme.slint";
+import { Mat, MatIcon } from "mat_icons.slint";
+import { ActionButton, IconChipButton } from "widgets.slint";
+import { LeftRail } from "left_rail.slint";
+import { MapView } from "map_view.slint";
+import { LiveConnectionsView } from "live_view.slint";
+import { SettingsView } from "settings_view.slint";
+import { ModalsOverlay } from "modals.slint";
+
+export { Theme } from "theme.slint";
+
+export component AppWindow inherits Window {
+    title: "ZeroNode VPN";
+    icon: @image-url("../../../assets/icon.png");
+    default-font-family: "Noto Sans";
+    preferred-width: 1120px;
+    preferred-height: 660px;
+    min-width: 760px;
+    min-height: 500px;
+    background: Theme.bg-root;
+
+    // Navigation: 0 = Map, 1 = Connections, 2 = Settings
+    in-out property <int> active-tab: 0;
+    in-out property <bool> left-rail-open: true;
+
+    // Header & Global status
+    in property <bool> is-connected: false;
+    in property <bool> is-connecting: false;
+    in property <bool> is-disconnecting: false;
+    in property <bool> active-is-tor: false;
+    in property <string> status-pill-text: "Disconnected";
+    in property <string> active-proto-label: "Disconnected";
+    in property <string> active-endpoint: "";
+    in property <string> active-location: "";
+    in property <image> active-flag;
+    in property <bool> active-has-flag: false;
+    in property <string> active-isp: "";
+    in property <string> elapsed-text: "00:00:00";
+
+    // Floating connect/disconnect progress toast
+    in property <bool> op-toast-visible: false;
+    in property <string> op-toast-label: "";
+    in property <float> op-toast-progress: 0.0;
+    in property <string> op-toast-pct-text: "";
+
+    // Your IP
+    in property <string> local-ipv4: "";
+    in property <string> local-ipv6: "";
+    in property <string> local-location: "";
+    in property <string> local-isp: "";
+    in property <image> local-flag;
+    in property <bool> local-has-flag: false;
+    in property <string> local-updated-text: "";
+    in property <bool> local-ip-refreshing: false;
+
+    // Split tunneling
+    in-out property <bool> split-enabled: false;
+    in-out property <string> split-mode: "only";
+    in property <int> split-selected-count: 0;
+    in property <string> split-summary: "No apps selected";
+
+    // VPN protocols
+    in-out property <int> selected-protocol-idx: 0;
+    in property <string> selected-protocol-name: "Tor";
+    in property <bool> tor-socks-up: false;
+    in property <int> tor-socks-port: 0;
+    in property <bool> tor-system-route-active: false;
+    in property <bool> tor-trans-active: false;
+    in property <bool> tor-netns-active: false;
+    in-out property <string> tor-exit-code: "";
+    in property <string> tor-exit-label: "Worldwide";
+    in property <image> tor-exit-flag;
+    in property <bool> tor-exit-has-flag: false;
+    in-out property <bool> tor-bridges-enabled: false;
+    in-out property <string> tor-bridge-kind: "snowflake";
+    in-out property <string> tor-obfs4-text: "";
+    in property <bool> tor-bridges-saved-hint: false;
+    in property <[ProtocolProfileItem]> wg-profiles: [];
+    in property <[ProtocolProfileItem]> ovpn-profiles: [];
+    in property <[ProtocolProfileItem]> proxy-profiles: [];
+    in property <[ProtocolProfileItem]> outline-profiles: [];
+    in property <[ProtocolProfileItem]> pptp-profiles: [];
+    in-out property <string> wg-paste-name: "";
+    in-out property <string> wg-paste-content: "";
+    in-out property <string> proxy-kind: "auto";
+    in-out property <string> proxy-input: "";
+    in-out property <string> proxy-name: "";
+    in-out property <string> proxy-user: "";
+    in-out property <string> proxy-pass: "";
+    in-out property <bool> proxy-system-wide: true;
+    in-out property <string> outline-key-input: "";
+    in-out property <string> outline-name-input: "";
+    in-out property <bool> outline-system-wide: true;
+    in-out property <string> pptp-name: "";
+    in-out property <string> pptp-host: "";
+    in-out property <string> pptp-user: "";
+    in-out property <string> pptp-pass: "";
+    in property <string> pptp-warning: "";
+
+    // Map View props
+    in property <[ServerOptionItem]> servers: [];
+    in property <string> selected-server-name: "No nodes";
+    in property <string> selected-server-id: "";
+    in property <image> selected-server-flag;
+    in property <bool> selected-server-has-flag: false;
+    in property <bool> selected-server-online: false;
+    in property <bool> has-selected-server: false;
+    in-out property <string> manual-host-input: "";
+    in property <string> notice-text: "";
+    in property <bool> notice-is-error: false;
+    in property <image> map-image;
+    in property <[MapPinBadgeItem]> pin-badges: [];
+    in property <[MapBeaconLabelItem]> beacon-labels: [];
+    in property <[MapCountryLabelItem]> country-labels: [];
+    in property <string> zoom-text: "1.0x";
+    in-out property <bool> map-show-servers: true;
+    in-out property <bool> map-show-traffic: true;
+    in-out property <bool> map-show-beacon: true;
+    in-out property <bool> map-show-route: true;
+    in-out property <string> map-style: "builtin";
+    in property <string> map-style-label: "Vector";
+    in property <string> map-style-note: "";
+    in property <int> traffic-dot-count: 0;
+    in property <string> map-hover-title: "";
+    in property <string> map-hover-subtitle: "";
+    in property <length> map-hover-x: 0px;
+    in property <length> map-hover-y: 0px;
+    in property <bool> map-sticky-open: false;
+    in property <string> map-sticky-title: "";
+    in property <string> map-sticky-subtitle: "";
+    in property <string> map-sticky-rows-text: "";
+    in property <image> map-sticky-flag;
+    in property <bool> map-sticky-has-flag: false;
+    in property <int> map-sticky-live-count: 0;
+    in property <int> map-sticky-total-count: 0;
+    out property <float> map-w: mv.map-w;
+    out property <float> map-h: mv.map-h;
+
+    // Live Connections View props
+    in property <int> live-count: 0;
+    in property <int> ended-count: 0;
+    in property <int> live-app-count: 0;
+    in property <int> lan-count: 0;
+    in property <int> secure-dns-hits: 0;
+    in property <string> capture-status: "";
+    in property <string> live-updated-ago-text: "";
+    in-out property <bool> conn-geo-enabled: true;
+    in-out property <string> live-search-text: "";
+    in property <string> live-app-filter-label: "All apps";
+    in property <[string]> live-app-filter-options: ["All apps"];
+    in-out property <int> live-view-mode: 2;
+    in-out property <int> live-proto-filter: 0;
+    in-out property <int> live-kind-filter: 0;
+    in-out property <bool> live-bittorrent-mode: false;
+    in property <[LiveRowItem]> live-rows: [];
+
+    // Settings View props
+    in-out property <bool> auto-ip-enabled: true;
+    in-out property <bool> auto-ip-on-startup: true;
+    in-out property <int> auto-ip-interval-min: 5;
+    in property <string> auto-ip-status-text: "";
+    in-out property <bool> conn-geo-live: true;
+    in-out property <int> conn-geo-interval-min: 5;
+    in-out property <bool> conn-dns-enabled: true;
+    in-out property <string> cesium-token: "";
+    in-out property <string> ui-theme: "ember";
+    in-out property <string> custom-bg: "#1c1c1c";
+    in-out property <string> custom-surface: "#262626";
+    in-out property <string> custom-text: "#ffffff";
+    in-out property <string> custom-accent: "#60a5fa";
+    // Tor 3/4-hop flow pill + temporary "how Tor works" guide banner
+    in property <bool> tor-flow-visible: false;
+    in property <bool> tor-flow-bridges: false;
+    in property <float> tor-flow-progress: 0.0;
+    in property <float> tor-flow-spin: 0.0;
+    in property <bool> tor-flow-connected: false;
+    in property <bool> tor-guide-visible: false;
+    in property <string> tor-guide-text: "";
+    in property <string> conn-telemetry-summary: "";
+    in property <bool> perf-enabled: false;
+    in property <string> perf-summary: "";
+    in-out property <string> dns-provider-id: "cloudflare";
+    in property <string> dns-provider-label: "Cloudflare";
+    in-out property <bool> dns-encrypted: true;
+    in-out property <string> dns-custom-text: "";
+    in-out property <bool> dns-takeover: false;
+    in property <string> dns-takeover-error: "";
+    in property <string> dns-stats-text: "";
+    in-out property <bool> dns-block-secure-dns: false;
+    in property <string> dns-bypass-blocked-text: "";
+    in property <string> dns-bypass-error: "";
+    in-out property <bool> browser-policy: false;
+    in property <string> browser-policy-note: "";
+    in-out property <bool> resolver-info-open: false;
+    in property <string> resolver-info-title: "Cloudflare";
+    in property <string> resolver-info-servers: "";
+    in property <string> resolver-info-doh: "";
+    in property <string> resolver-info-operator: "";
+    in property <string> resolver-info-base: "";
+    in property <string> resolver-info-note: "";
+    in property <bool> local-server-active: false;
+    in property <int> local-server-port: 0;
+    in property <int> local-server-peers: 0;
+    in property <string> local-server-pubkey: "";
+    in property <string> local-server-ips-summary: "";
+    in property <bool> ipdb-installed: false;
+    in property <string> ipdb-status-text: "";
+    in property <bool> ipdb-downloading: false;
+    in property <float> ipdb-progress: 0.0;
+    in property <string> ipdb-progress-text: "";
+    in property <[InterfaceItem]> interfaces: [];
+
+    // Modals props
+    in property <bool> password-modal-open: false;
+    in property <string> password-modal-title: "";
+    in property <string> password-modal-subtitle: "";
+    in-out property <string> password-modal-input: "";
+    in property <bool> ovpn-auth-open: false;
+    in property <string> ovpn-auth-title: "";
+    in-out property <string> ovpn-auth-user: "";
+    in-out property <string> ovpn-auth-pass: "";
+    in property <bool> split-modal-open: false;
+    in-out property <string> split-search: "";
+    in property <[SplitAppItem]> split-app-rows: [];
+    in property <bool> split-scanning: false;
+    in property <bool> server-addr-open: false;
+    in property <[IpSelectItem]> server-ipv4-items: [];
+    in property <[IpSelectItem]> server-ipv6-items: [];
+    in property <bool> ipdb-confirm-open: false;
+    in property <bool> details-modal-open: false;
+    in property <string> details-title: "";
+    in property <string> details-subtitle: "";
+    in property <string> details-raw-text: "";
+    in property <[PinConnDetailItem]> details-items: [];
+
+    // Callbacks bridged to Rust
+    callback tab-changed(int);
+    callback refresh-local-ip();
+    callback copy-text(string);
+    callback set-split-enabled(bool);
+    callback set-split-mode(string);
+    callback open-split-picker();
+    callback select-protocol(int);
+    callback connect-protocol();
+    callback disconnect-vpn();
+    callback tor-enable-system-route();
+    callback tor-disable-system-route();
+    callback tor-select-exit-country(string);
+    callback tor-set-bridges-enabled(bool);
+    callback tor-set-bridge-kind(string);
+    callback tor-save-obfs4(string);
+    callback tor-open-bridges-bot();
+    callback tor-launch-brave();
+    callback tor-restart-brave();
+    callback import-wg-file();
+    callback save-wg-paste(string, string);
+    callback select-profile(string, int);
+    callback delete-profile(string, int);
+    callback import-ovpn-file();
+    callback set-proxy-kind(string);
+    callback add-proxy(string, string, string, string, string);
+    callback add-outline(string, string);
+    callback add-pptp(string, string, string, string);
+
+    callback select-server(string);
+    callback connect-selected-server();
+    callback add-manual-host(string);
+    callback refresh-servers();
+    callback dismiss-notice();
+    callback map-resized(float, float);
+    callback map-pan(float, float);
+    callback map-wheel(float, float, float);
+    callback map-hover(float, float);
+    callback map-hover-exit();
+    callback map-click(float, float);
+    callback map-double-click(float, float);
+    callback map-zoom-in();
+    callback map-zoom-out();
+    callback map-reset();
+    callback toggle-map-layers();
+    callback set-map-style(string);
+    callback sticky-open-details();
+    callback sticky-open-live();
+    callback sticky-close();
+
+    callback live-search-changed(string);
+    callback live-select-app-filter(int);
+    callback live-set-view-mode(int);
+    callback live-set-proto-filter(int);
+    callback live-set-kind-filter(int);
+    callback live-toggle-bittorrent();
+    callback live-scan-now();
+    callback live-toggle-group(string);
+    callback live-toggle-expand-row(string);
+    callback live-open-row-details(string);
+
+    callback set-auto-ip-enabled(bool);
+    callback set-auto-ip-startup(bool);
+    callback set-auto-ip-interval(int);
+    callback set-conn-geo-enabled(bool);
+    callback set-conn-geo-live(bool);
+    callback set-conn-geo-interval(int);
+    callback set-conn-dns-enabled(bool);
+    callback set-cesium-token(string);
+    callback set-theme(string);
+    callback set-custom-color(string, string);
+    callback dismiss-tor-guide();
+    callback open-cesium-console();
+    callback select-dns-provider(string);
+    callback set-dns-encrypted(bool);
+    callback apply-dns-plan();
+    callback set-dns-takeover(bool);
+    callback restore-system-dns();
+    callback set-dns-block-secure-dns(bool);
+    callback set-browser-policy(bool);
+    callback relaunch-elevated();
+    callback start-hosting();
+    callback stop-hosting();
+    callback open-server-addrs-modal();
+    callback prompt-install-ipdb();
+    callback remove-ipdb();
+
+    callback password-submit(string);
+    callback password-cancel();
+    callback ovpn-auth-submit(string, string);
+    callback ovpn-auth-cancel();
+    callback split-search-changed(string);
+    callback split-toggle-app(string);
+    callback split-select-all();
+    callback split-deselect-all();
+    callback split-rescan();
+    callback split-add-manual(string);
+    callback split-close();
+    callback server-toggle-ipv4(int);
+    callback server-toggle-ipv6(int);
+    callback server-addr-save();
+    callback server-addr-cancel();
+    callback ipdb-confirm-install();
+    callback ipdb-confirm-cancel();
+    callback details-open-in-live();
+    callback details-close();
+
+    property <length> nav-width: clamp(root.width * 0.44, 430px, 600px);
+
+    property <color> brand-accent: (root.active-is-tor || (root.selected-protocol-idx == 0 && !root.is-connected))
+        ? Theme.tor-purple
+        : Theme.vpn-green;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Monochrome Top Bar (52px — scales with window width via the tab bar below)
+        Rectangle {
+            height: 52px;
+            background: Theme.bg-header;
+
+            Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                padding-left: 14px;
+                padding-right: 16px;
+                spacing: 12px;
+                alignment: space-between;
+
+                // Left: Sidebar Toggle + Wordmark + Compact Status Dot
+                HorizontalLayout {
+                    spacing: 10px;
+                    IconChipButton {
+                        y: (parent.height - self.height) / 2;
+                        mat: Mat.menu;
+                        size: 36px;
+                        icon-size: 21px;
+                        borderless: true;
+                        active: root.left-rail-open;
+                        hover-tint: Theme.text-primary;
+                        clicked => { root.left-rail-open = !root.left-rail-open; }
+                    }
+
+                    // Status: open red lock when disconnected, closed green lock + timer when connected
+                    HorizontalLayout {
+                        spacing: 7px;
+                        y: (parent.height - self.height) / 2;
+                        MatIcon {
+                            commands: root.is-connected ? Mat.lock : Mat.lock_open;
+                            width: 26px;
+                            height: 26px;
+                            // Connected: purple for Tor, green for VPN / proxy; open red when disconnected
+                            tint: root.is-connected
+                                ? (root.active-is-tor ? Theme.tor-purple : Theme.vpn-green)
+                                : (root.is-connecting ? Theme.warn-amber : Theme.live-red);
+                            animate tint { duration: 260ms; }
+                            animate width { duration: 200ms; easing: ease-out; }
+                            y: (parent.height - self.height) / 2;
+                        }
+                        Text {
+                            text: root.is-connected
+                                ? (root.active-is-tor ? "Connected · Tor" : "Connected")
+                                : (root.is-connecting ? "Connecting..." : "Disconnected");
+                            color: root.is-connected
+                                ? (root.active-is-tor ? Theme.tor-purple : Theme.vpn-green)
+                                : (root.is-connecting ? Theme.warn-amber : Theme.live-red);
+                            font-size: 15px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            animate color { duration: 260ms; }
+                        }
+                        if root.is-connected : Text {
+                            text: root.elapsed-text;
+                            color: Theme.text-secondary;
+                            font-family: "DejaVu Sans Mono";
+                            font-size: 13px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Right: Disconnect CTA only while session active/connecting
+                HorizontalLayout {
+                    spacing: 8px;
+                    min-width: 110px;
+                    alignment: end;
+                    if root.is-connected || root.is-connecting : ActionButton {
+                        y: (parent.height - self.height) / 2;
+                        label: root.is-disconnecting ? "Stopping..." : (root.is-connecting ? "Cancel" : "Disconnect");
+                        btn-height: 32px;
+                        font-size: 13px;
+                        enabled: !root.is-disconnecting;
+                        clicked => { root.disconnect-vpn(); }
+                    }
+                }
+            }
+                // Center: Segmented Tabs — width scales with the window (44%, clamped 430–600px); tabs stretch equally
+                Rectangle {
+                    y: (parent.height - 38px) / 2;
+                    x: (parent.width - self.width) / 2;
+                    height: 38px;
+                    width: root.nav-width;
+                    border-radius: 9px;
+                    background: Theme.bg-input;
+                    border-width: 1px;
+                    border-color: Theme.border-subtle;
+
+                    nav_tabs := HorizontalLayout {
+                        x: 3px;
+                        y: 3px;
+                        width: parent.width - 6px;
+                        height: parent.height - 6px;
+                        spacing: 3px;
+                        for tab in [
+                            { idx: 0, label: "Map", mat: Mat.map },
+                            { idx: 1, label: "Connections (" + root.live-count + ")", mat: Mat.connections },
+                            { idx: 2, label: "Settings", mat: Mat.settings },
+                        ] : Rectangle {
+                            height: 32px;
+                            horizontal-stretch: 1;
+                            border-radius: 7px;
+                            background: root.active-tab == tab.idx
+                                ? Theme.accent.with-alpha(0.20)
+                                : (tta.has-hover ? Theme.bg-card : transparent);
+                            border-width: root.active-tab == tab.idx ? 1px : 0px;
+                            border-color: Theme.accent.with-alpha(0.45);
+                            animate background { duration: 110ms; }
+                            tlay := HorizontalLayout {
+                                padding-left: 10px;
+                                padding-right: 10px;
+                                spacing: 7px;
+                                alignment: center;
+                                MatIcon {
+                                    commands: tab.mat;
+                                    width: 20px;
+                                    height: 20px;
+                                    tint: root.active-tab == tab.idx ? Theme.text-primary : Theme.text-muted;
+                                    y: (parent.height - 20px) / 2;
+                                }
+                                Text {
+                                    text: tab.label;
+                                    color: root.active-tab == tab.idx ? Theme.text-primary : Theme.text-secondary;
+                                    font-size: 13px;
+                                    font-weight: root.active-tab == tab.idx ? 700 : 500;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            tta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.active-tab = tab.idx;
+                                    root.tab-changed(tab.idx);
+                                }
+                            }
+                        }
+                    }
+                }
+
+        }
+
+        // Main Workspace: Smooth Collapsible Left Control Rail + Edge-to-Edge Active View
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 0px;
+
+            if root.left-rail-open : LeftRail {
+                is-connected: root.is-connected;
+                is-connecting: root.is-connecting;
+                is-disconnecting: root.is-disconnecting;
+                active-is-tor: root.active-is-tor;
+                active-proto-label: root.active-proto-label;
+                active-endpoint: root.active-endpoint;
+                active-location: root.active-location;
+                active-flag: root.active-flag;
+                active-has-flag: root.active-has-flag;
+                active-isp: root.active-isp;
+                elapsed-text: root.elapsed-text;
+                local-ipv4: root.local-ipv4;
+                local-ipv6: root.local-ipv6;
+                local-location: root.local-location;
+                local-isp: root.local-isp;
+                local-flag: root.local-flag;
+                local-has-flag: root.local-has-flag;
+                local-updated-text: root.local-updated-text;
+                local-ip-refreshing: root.local-ip-refreshing;
+                split-enabled <=> root.split-enabled;
+                split-mode <=> root.split-mode;
+                split-selected-count: root.split-selected-count;
+                split-summary: root.split-summary;
+                selected-protocol-idx <=> root.selected-protocol-idx;
+                selected-protocol-name: root.selected-protocol-name;
+                tor-socks-up: root.tor-socks-up;
+                tor-socks-port: root.tor-socks-port;
+                tor-system-route-active: root.tor-system-route-active;
+                tor-trans-active: root.tor-trans-active;
+                tor-netns-active: root.tor-netns-active;
+                tor-exit-code <=> root.tor-exit-code;
+                tor-exit-label: root.tor-exit-label;
+                tor-exit-flag: root.tor-exit-flag;
+                tor-exit-has-flag: root.tor-exit-has-flag;
+                tor-bridges-enabled <=> root.tor-bridges-enabled;
+                tor-bridge-kind <=> root.tor-bridge-kind;
+                tor-obfs4-text <=> root.tor-obfs4-text;
+                tor-bridges-saved-hint: root.tor-bridges-saved-hint;
+                wg-profiles: root.wg-profiles;
+                ovpn-profiles: root.ovpn-profiles;
+                proxy-profiles: root.proxy-profiles;
+                outline-profiles: root.outline-profiles;
+                pptp-profiles: root.pptp-profiles;
+                wg-paste-name <=> root.wg-paste-name;
+                wg-paste-content <=> root.wg-paste-content;
+                proxy-kind <=> root.proxy-kind;
+                proxy-input <=> root.proxy-input;
+                proxy-name <=> root.proxy-name;
+                proxy-user <=> root.proxy-user;
+                proxy-pass <=> root.proxy-pass;
+                proxy-system-wide <=> root.proxy-system-wide;
+                outline-key-input <=> root.outline-key-input;
+                outline-name-input <=> root.outline-name-input;
+                outline-system-wide <=> root.outline-system-wide;
+                pptp-name <=> root.pptp-name;
+                pptp-host <=> root.pptp-host;
+                pptp-user <=> root.pptp-user;
+                pptp-pass <=> root.pptp-pass;
+                pptp-warning: root.pptp-warning;
+
+                refresh-local-ip => { root.refresh-local-ip(); }
+                copy-text(t) => { root.copy-text(t); }
+                set-split-enabled(v) => { root.set-split-enabled(v); }
+                set-split-mode(m) => { root.set-split-mode(m); }
+                open-split-picker => { root.open-split-picker(); }
+                select-protocol(i) => { root.select-protocol(i); }
+                connect-protocol => { root.connect-protocol(); }
+                disconnect-vpn => { root.disconnect-vpn(); }
+                tor-enable-system-route => { root.tor-enable-system-route(); }
+                tor-disable-system-route => { root.tor-disable-system-route(); }
+                tor-select-exit-country(c) => { root.tor-select-exit-country(c); }
+                tor-set-bridges-enabled(v) => { root.tor-set-bridges-enabled(v); }
+                tor-set-bridge-kind(k) => { root.tor-set-bridge-kind(k); }
+                tor-save-obfs4(t) => { root.tor-save-obfs4(t); }
+                tor-open-bridges-bot => { root.tor-open-bridges-bot(); }
+                tor-launch-brave => { root.tor-launch-brave(); }
+                tor-restart-brave => { root.tor-restart-brave(); }
+                import-wg-file => { root.import-wg-file(); }
+                save-wg-paste(n, c) => { root.save-wg-paste(n, c); }
+                select-profile(k, id) => { root.select-profile(k, id); }
+                delete-profile(k, id) => { root.delete-profile(k, id); }
+                import-ovpn-file => { root.import-ovpn-file(); }
+                set-proxy-kind(k) => { root.set-proxy-kind(k); }
+                add-proxy(k, i, n, u, p) => { root.add-proxy(k, i, n, u, p); }
+                add-outline(n, k) => { root.add-outline(n, k); }
+                add-pptp(n, h, u, p) => { root.add-pptp(n, h, u, p); }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                clip: true;
+
+                mv := MapView {
+                    visible: root.active-tab == 0;
+                    width: 100%;
+                    height: 100%;
+                    servers: root.servers;
+                    selected-server-name: root.selected-server-name;
+                    selected-server-id: root.selected-server-id;
+                    selected-server-flag: root.selected-server-flag;
+                    selected-server-has-flag: root.selected-server-has-flag;
+                    selected-server-online: root.selected-server-online;
+                    has-selected-server: root.has-selected-server;
+                    manual-host-input <=> root.manual-host-input;
+                    map-image: root.map-image;
+                    pin-badges: root.pin-badges;
+                    beacon-labels: root.beacon-labels;
+                    country-labels: root.country-labels;
+                    zoom-text: root.zoom-text;
+                    show-servers <=> root.map-show-servers;
+                    show-traffic <=> root.map-show-traffic;
+                    show-beacon <=> root.map-show-beacon;
+                    show-route <=> root.map-show-route;
+                    map-style <=> root.map-style;
+                    map-style-label: root.map-style-label;
+                    map-style-note: root.map-style-note;
+                    tor-flow-visible: root.tor-flow-visible;
+                    tor-flow-bridges: root.tor-flow-bridges;
+                    tor-flow-progress: root.tor-flow-progress;
+                    tor-flow-spin: root.tor-flow-spin;
+                    tor-flow-connected: root.tor-flow-connected;
+                    tor-guide-visible: root.tor-guide-visible;
+                    tor-guide-text: root.tor-guide-text;
+                    traffic-dot-count: root.traffic-dot-count;
+                    hover-title: root.map-hover-title;
+                    hover-subtitle: root.map-hover-subtitle;
+                    hover-x: root.map-hover-x;
+                    hover-y: root.map-hover-y;
+                    sticky-open: root.map-sticky-open;
+                    sticky-title: root.map-sticky-title;
+                    sticky-subtitle: root.map-sticky-subtitle;
+                    sticky-rows-text: root.map-sticky-rows-text;
+                    sticky-flag: root.map-sticky-flag;
+                    sticky-has-flag: root.map-sticky-has-flag;
+                    sticky-live-count: root.map-sticky-live-count;
+                    sticky-total-count: root.map-sticky-total-count;
+
+                    select-server(id) => { root.select-server(id); }
+                    connect-selected-server => { root.connect-selected-server(); }
+                    add-manual-host(h) => { root.add-manual-host(h); }
+                    refresh-servers => { root.refresh-servers(); }
+                    map-resized(w, h) => { root.map-resized(w, h); }
+                    map-pan(dx, dy) => { root.map-pan(dx, dy); }
+                    map-wheel(d, x, y) => { root.map-wheel(d, x, y); }
+                    map-hover(x, y) => { root.map-hover(x, y); }
+                    map-hover-exit => { root.map-hover-exit(); }
+                    map-click(x, y) => { root.map-click(x, y); }
+                    map-double-click(x, y) => { root.map-double-click(x, y); }
+                    map-zoom-in => { root.map-zoom-in(); }
+                    map-zoom-out => { root.map-zoom-out(); }
+                    map-reset => { root.map-reset(); }
+                    toggle-map-layers => { root.toggle-map-layers(); }
+                    set-map-style(s) => { root.set-map-style(s); }
+                    dismiss-tor-guide => { root.dismiss-tor-guide(); }
+                    sticky-open-details => { root.sticky-open-details(); }
+                    sticky-open-live => { root.sticky-open-live(); }
+                    sticky-close => { root.sticky-close(); }
+                }
+
+                if root.active-tab == 1 : LiveConnectionsView {
+                    width: 100%;
+                    height: 100%;
+                    live-count: root.live-count;
+                    ended-count: root.ended-count;
+                    app-count: root.live-app-count;
+                    lan-count: root.lan-count;
+                    secure-dns-hits: root.secure-dns-hits;
+                    capture-status: root.capture-status;
+                    updated-ago-text: root.live-updated-ago-text;
+                    conn-geo-enabled: root.conn-geo-enabled;
+                    search-text <=> root.live-search-text;
+                    app-filter-label: root.live-app-filter-label;
+                    app-filter-options: root.live-app-filter-options;
+                    view-mode <=> root.live-view-mode;
+                    proto-filter <=> root.live-proto-filter;
+                    kind-filter <=> root.live-kind-filter;
+                    bittorrent-mode <=> root.live-bittorrent-mode;
+                    rows: root.live-rows;
+
+                    search-changed(t) => { root.live-search-changed(t); }
+                    select-app-filter(i) => { root.live-select-app-filter(i); }
+                    set-view-mode(m) => { root.live-set-view-mode(m); }
+                    set-proto-filter(p) => { root.live-set-proto-filter(p); }
+                    set-kind-filter(k) => { root.live-set-kind-filter(k); }
+                    toggle-bittorrent => { root.live-toggle-bittorrent(); }
+                    scan-now => { root.live-scan-now(); }
+                    open-dns-settings => {
+                        root.active-tab = 2;
+                        root.tab-changed(2);
+                    }
+                    toggle-group(k) => { root.live-toggle-group(k); }
+                    toggle-expand-row(k) => { root.live-toggle-expand-row(k); }
+                    open-row-details(k) => { root.live-open-row-details(k); }
+                    copy-text(t) => { root.copy-text(t); }
+                }
+
+                if root.active-tab == 2 : SettingsView {
+                    width: 100%;
+                    height: 100%;
+                    auto-ip-enabled <=> root.auto-ip-enabled;
+                    auto-ip-on-startup <=> root.auto-ip-on-startup;
+                    auto-ip-interval-min <=> root.auto-ip-interval-min;
+                    auto-ip-status-text: root.auto-ip-status-text;
+                    conn-geo-enabled <=> root.conn-geo-enabled;
+                    conn-geo-live <=> root.conn-geo-live;
+                    conn-geo-interval-min <=> root.conn-geo-interval-min;
+                    conn-dns-enabled <=> root.conn-dns-enabled;
+                    map-style <=> root.map-style;
+                    cesium-token <=> root.cesium-token;
+                    ui-theme <=> root.ui-theme;
+                    custom-bg: root.custom-bg;
+                    custom-surface: root.custom-surface;
+                    custom-text: root.custom-text;
+                    custom-accent: root.custom-accent;
+                    conn-telemetry-summary: root.conn-telemetry-summary;
+                    perf-enabled: root.perf-enabled;
+                    perf-summary: root.perf-summary;
+                    dns-provider-id <=> root.dns-provider-id;
+                    dns-provider-label: root.dns-provider-label;
+                    dns-encrypted <=> root.dns-encrypted;
+                    dns-custom-text <=> root.dns-custom-text;
+                    dns-takeover <=> root.dns-takeover;
+                    dns-takeover-error: root.dns-takeover-error;
+                    dns-stats-text: root.dns-stats-text;
+                    dns-block-secure-dns <=> root.dns-block-secure-dns;
+                    dns-bypass-blocked-text: root.dns-bypass-blocked-text;
+                    dns-bypass-error: root.dns-bypass-error;
+                    browser-policy <=> root.browser-policy;
+                    browser-policy-note: root.browser-policy-note;
+                    resolver-info-open <=> root.resolver-info-open;
+                    resolver-info-title: root.resolver-info-title;
+                    resolver-info-servers: root.resolver-info-servers;
+                    resolver-info-doh: root.resolver-info-doh;
+                    resolver-info-operator: root.resolver-info-operator;
+                    resolver-info-base: root.resolver-info-base;
+                    resolver-info-note: root.resolver-info-note;
+                    local-server-active: root.local-server-active;
+                    local-server-port: root.local-server-port;
+                    local-server-peers: root.local-server-peers;
+                    local-server-pubkey: root.local-server-pubkey;
+                    local-server-ips-summary: root.local-server-ips-summary;
+                    ipdb-installed: root.ipdb-installed;
+                    ipdb-status-text: root.ipdb-status-text;
+                    ipdb-downloading: root.ipdb-downloading;
+                    ipdb-progress: root.ipdb-progress;
+                    ipdb-progress-text: root.ipdb-progress-text;
+                    interfaces: root.interfaces;
+
+                    set-auto-ip-enabled(v) => { root.set-auto-ip-enabled(v); }
+                    set-auto-ip-startup(v) => { root.set-auto-ip-startup(v); }
+                    set-auto-ip-interval(m) => { root.set-auto-ip-interval(m); }
+                    refresh-ip-now => { root.refresh-local-ip(); }
+                    set-conn-geo-enabled(v) => { root.set-conn-geo-enabled(v); }
+                    set-conn-geo-live(v) => { root.set-conn-geo-live(v); }
+                    set-conn-geo-interval(m) => { root.set-conn-geo-interval(m); }
+                    set-conn-dns-enabled(v) => { root.set-conn-dns-enabled(v); }
+                    set-map-style(s) => { root.set-map-style(s); }
+                    set-cesium-token(k) => { root.set-cesium-token(k); }
+                    set-theme(t) => { root.set-theme(t); }
+                    set-custom-color(slot, hex) => { root.set-custom-color(slot, hex); }
+                    open-cesium-console => { root.open-cesium-console(); }
+                    scan-connections-now => { root.live-scan-now(); }
+                    open-live-connections => {
+                        root.active-tab = 1;
+                        root.tab-changed(1);
+                    }
+                    select-dns-provider(id) => { root.select-dns-provider(id); }
+                    set-dns-encrypted(v) => { root.set-dns-encrypted(v); }
+                    apply-dns-plan => { root.apply-dns-plan(); }
+                    set-dns-takeover(v) => { root.set-dns-takeover(v); }
+                    restore-system-dns => { root.restore-system-dns(); }
+                    set-dns-block-secure-dns(v) => { root.set-dns-block-secure-dns(v); }
+                    set-browser-policy(v) => { root.set-browser-policy(v); }
+                    relaunch-elevated => { root.relaunch-elevated(); }
+                    start-hosting => { root.start-hosting(); }
+                    stop-hosting => { root.stop-hosting(); }
+                    open-server-addrs-modal => { root.open-server-addrs-modal(); }
+                    copy-text(t) => { root.copy-text(t); }
+                    prompt-install-ipdb => { root.prompt-install-ipdb(); }
+                    remove-ipdb => { root.remove-ipdb(); }
+                }
+
+                // Floating sleek toast notification (top-right inside workspace, below the map style bar)
+                if root.notice-text != "" : Rectangle {
+                    x: parent.width - self.width - 14px;
+                    y: 12px;
+                    width: min(360px, max(180px, nlay.preferred-width + 18px));
+                    height: nlay.preferred-height + 12px;
+                    border-radius: 8px;
+                    background: Theme.bg-popup.with-alpha(0.95);
+                    border-width: 1px;
+                    border-color: root.notice-is-error ? Theme.live-red.with-alpha(0.6) : Theme.border-strong;
+
+                    nlay := HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 8px;
+                        alignment: space-between;
+                        Text {
+                            text: root.notice-text;
+                            color: root.notice-is-error ? Theme.live-red : Theme.text-primary;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                        IconChipButton {
+                            mat: Mat.close;
+                            size: 20px;
+                            icon-size: 17px;
+                            borderless: true;
+                            y: (parent.height - 20px) / 2;
+                            clicked => { root.dismiss-notice(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Floating slim connect / disconnect progress toast (bottom-right)
+    if root.op-toast-visible : Rectangle {
+        x: parent.width - self.width - 14px;
+        y: parent.height - 96px;
+        width: 300px;
+        height: 44px;
+        border-radius: 7px;
+        background: Theme.bg-card.with-alpha(0.94);
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 5px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text {
+                    text: root.op-toast-label;
+                    color: Theme.text-primary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: root.op-toast-pct-text;
+                    color: Theme.text-secondary;
+                    font-size: 11px;
+                    font-weight: 700;
+                }
+            }
+            Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.bg-input;
+                Rectangle {
+                    width: parent.width * clamp(root.op-toast-progress, 0.04, 1.0);
+                    height: 100%;
+                    border-radius: 2px;
+                    background: root.active-is-tor || root.selected-protocol-idx == 0 ? Theme.tor-purple : Theme.vpn-green;
+                    animate width { duration: 150ms; easing: ease-out; }
+                }
+            }
+        }
+    }
+
+    ModalsOverlay {
+        width: 100%;
+        height: 100%;
+        password-modal-open: root.password-modal-open;
+        password-modal-title: root.password-modal-title;
+        password-modal-subtitle: root.password-modal-subtitle;
+        password-modal-input <=> root.password-modal-input;
+        ovpn-auth-open: root.ovpn-auth-open;
+        ovpn-auth-title: root.ovpn-auth-title;
+        ovpn-auth-user <=> root.ovpn-auth-user;
+        ovpn-auth-pass <=> root.ovpn-auth-pass;
+        split-modal-open: root.split-modal-open;
+        split-search <=> root.split-search;
+        split-app-rows: root.split-app-rows;
+        split-scanning: root.split-scanning;
+        server-addr-open: root.server-addr-open;
+        server-ipv4-items: root.server-ipv4-items;
+        server-ipv6-items: root.server-ipv6-items;
+        ipdb-confirm-open: root.ipdb-confirm-open;
+        details-modal-open: root.details-modal-open;
+        details-title: root.details-title;
+        details-subtitle: root.details-subtitle;
+        details-raw-text: root.details-raw-text;
+        details-items: root.details-items;
+
+        password-submit(p) => { root.password-submit(p); }
+        password-cancel => { root.password-cancel(); }
+        ovpn-auth-submit(u, p) => { root.ovpn-auth-submit(u, p); }
+        ovpn-auth-cancel => { root.ovpn-auth-cancel(); }
+        split-search-changed(s) => { root.split-search-changed(s); }
+        split-toggle-app(e) => { root.split-toggle-app(e); }
+        split-select-all => { root.split-select-all(); }
+        split-deselect-all => { root.split-deselect-all(); }
+        split-rescan => { root.split-rescan(); }
+        split-add-manual(e) => { root.split-add-manual(e); }
+        split-close => { root.split-close(); }
+        server-toggle-ipv4(i) => { root.server-toggle-ipv4(i); }
+        server-toggle-ipv6(i) => { root.server-toggle-ipv6(i); }
+        server-addr-save => { root.server-addr-save(); }
+        server-addr-cancel => { root.server-addr-cancel(); }
+        ipdb-confirm-install => { root.ipdb-confirm-install(); }
+        ipdb-confirm-cancel => { root.ipdb-confirm-cancel(); }
+        details-copy(t) => { root.copy-text(t); }
+        details-open-in-live => { root.details-open-in-live(); }
+        details-close => { root.details-close(); }
+    }
+}

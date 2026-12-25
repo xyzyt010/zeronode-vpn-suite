@@ -13,12 +13,15 @@ mod client_setup;
 mod common;
 mod elevation;
 mod leak_protect;
+mod netns;
 mod openvpn;
 mod outline;
+mod pid_hint;
 mod pptp;
 mod procfs;
 mod socks_tun;
 mod split;
+mod tor_trans;
 mod system_proxy;
 mod wireguard;
 
@@ -28,21 +31,33 @@ pub use elevation::{
     exit_after_relaunch, is_elevated, relaunch_elevated, relaunch_elevated_with_args,
 };
 pub use leak_protect::{disable_all as ipv6_disable_all, restore as ipv6_restore};
-pub use system_proxy::{disable_all as proxy_disable_all, enable as proxy_enable};
+pub use system_proxy::{apply as proxy_apply, disable_all as proxy_disable_all, enable as proxy_enable};
 pub use openvpn::{is_openvpn_running, openvpn_status, start_openvpn, stop_openvpn};
 pub use outline::{
     find_sslocal, is_outline_embedded, is_outline_running, outline_socks_port, start_outline,
     stop_outline,
 };
 pub use pptp::{is_pptp_running, start_pptp, stop_pptp};
-pub use procfs::{find_pids_by_name, kill_process_by_name, pid_from_pidfile, process_exists};
+pub use pid_hint::{PidHint, PID_UNDEFINED};
+pub use procfs::{expand_app_aliases, find_pids_by_name, kill_process_by_name, pid_from_pidfile, process_exists};
 pub use socks_tun::{
     is_socks_tunnel_running, is_tor_tunnel_running, remove_tor_source_routing,
-    start_socks_system_tunnel, start_tor_system_tunnel, stop_socks_system_tunnel,
-    stop_tor_system_tunnel,
+    start_proxy_system_tunnel, start_socks_system_tunnel, start_tor_system_tunnel,
+    stop_socks_system_tunnel, stop_tor_system_tunnel,
+};
+/// Re-exported so the root helper can map proxy kinds without its own
+/// tun2proxy dependency (tunnel engine stays in this crate).
+#[cfg(target_os = "linux")]
+pub use tun2proxy::ProxyType as ProxyTunnelType;
+pub use tor_trans::{
+    apply_trans_tor, clear_trans_tor, trans_diag, trans_status,
+};
+pub use netns::{
+    netns_clear, netns_create, netns_diag, netns_launch, netns_status,
+    HOST_ADDR as NETNS_HOST_ADDR, NETNS_NAME,
 };
 pub use split::{
-    apply_split_tunnel, clear_split_tunnel, split_status, SplitMode,
+    apply_split_tunnel, clear_split_tunnel, split_diag, split_status, SplitMode,
 };pub use wireguard::{
     is_global_running as is_wireguard_running, is_wintun_available, parse_client_config as parse_wireguard_config,
     start_global as start_wireguard_global, stop_global as stop_wireguard_global,

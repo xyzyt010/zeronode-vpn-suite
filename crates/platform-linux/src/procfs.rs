@@ -82,6 +82,56 @@ mod imp {
         process_exists(pid).then_some(pid)
     }
 
+    /// All exe-basename variants that mean the same app as `app`. The input
+    /// itself is always first (exact match preserved); the rest are the
+    /// distro packaging aliases seen on Debian/Ubuntu/Mint (.desktop Exec
+    /// lines, snap names, -stable/-beta suffixes). Selecting EITHER name
+    /// must catch the real processes (`brave-browser-stable` in the
+    /// .desktop file vs the `brave` binary).
+    pub fn expand_app_aliases(app: &str) -> Vec<String> {
+        const GROUPS: &[&[&str]] = &[
+            &["firefox", "firefox-esr", "firefox-bin"],
+            &["librewolf"],
+            &["floorp"],
+            &["zen", "zen-browser"],
+            &["google-chrome", "google-chrome-stable", "google-chrome-beta", "chrome", "chrome-browser"],
+            &["chromium", "chromium-browser", "chromium-bin", "ungoogled-chromium"],
+            &["brave", "brave-browser", "brave-browser-stable", "brave-browser-beta"],
+            &["opera", "opera-stable", "opera-beta"],
+            &["vivaldi", "vivaldi-stable", "vivaldi-snapshot"],
+            &["microsoft-edge", "microsoft-edge-stable", "microsoft-edge-beta", "edge"],
+            &["falkon"],
+            &["epiphany", "gnome-web"],
+            &["qutebrowser"],
+            &["thunderbird", "thunderbird-esr"],
+            &["discord", "discord-stable", "discord-canary"],
+            &["spotify", "spotify-client"],
+            &["code", "vscode", "vscodium", "vscodium-bin"],
+            &["steam", "steam-native"],
+            &["telegram", "telegram-desktop"],
+            &["slack", "slack-desktop"],
+            &["vlc"],
+            &["qbittorrent"],
+            &["transmission-gtk", "transmission-qt"],
+            &["zoom", "zoom-client", "zoom-linux"],
+            &["skypeforlinux", "skype"],
+            &["obs"],
+        ];
+        let lower = app.trim().to_ascii_lowercase();
+        let mut out = vec![lower.clone()];
+        for group in GROUPS {
+            if group.contains(&lower.as_str()) {
+                for variant in *group {
+                    if *variant != lower {
+                        out.push(variant.to_string());
+                    }
+                }
+                break;
+            }
+        }
+        out
+    }
+
     /// Terminate every process whose image name matches (e.g. `"tor.exe"`),
     /// SIGTERM first with a grace window, then SIGKILL stragglers.
     ///
@@ -160,9 +210,13 @@ mod imp {
     pub fn kill_process_by_name(_image: &str) -> u32 {
         0
     }
+
+    pub fn expand_app_aliases(app: &str) -> Vec<String> {
+        vec![app.trim().to_ascii_lowercase()]
+    }
 }
 
-pub use imp::{find_pids_by_name, kill_process_by_name, pid_from_pidfile, process_exists};
+pub use imp::{expand_app_aliases, find_pids_by_name, kill_process_by_name, pid_from_pidfile, process_exists};
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

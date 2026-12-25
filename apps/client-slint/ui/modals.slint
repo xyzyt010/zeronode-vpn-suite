@@ -1,0 +1,481 @@
+import { ListView, ScrollView } from "std-widgets.slint";
+import {
+    Theme, Icons, SplitAppItem, IpSelectItem, PinConnDetailItem,
+} from "theme.slint";
+import { Mat, MatIcon } from "mat_icons.slint";
+import {
+    ActionButton, IconChipButton, FilterChip, MinimalLineInput,
+} from "widgets.slint";
+
+export component ModalsOverlay inherits Rectangle {
+    // 1. Server / Proxy Password Prompt
+    in property <bool> password-modal-open: false;
+    in property <string> password-modal-title: "";
+    in property <string> password-modal-subtitle: "";
+    in-out property <string> password-modal-input: "";
+    callback password-submit(string);
+    callback password-cancel();
+
+    // 2. OpenVPN Username / Password Prompt
+    in property <bool> ovpn-auth-open: false;
+    in property <string> ovpn-auth-title: "";
+    in-out property <string> ovpn-auth-user: "";
+    in-out property <string> ovpn-auth-pass: "";
+    callback ovpn-auth-submit(string, string);
+    callback ovpn-auth-cancel();
+
+    // 3. Split Tunneling App Picker Modal
+    in property <bool> split-modal-open: false;
+    in-out property <string> split-search: "";
+    in property <[SplitAppItem]> split-app-rows: [];
+    in-out property <string> split-manual-exe: "";
+    in property <bool> split-scanning: false;
+    callback split-search-changed(string);
+    callback split-toggle-app(string);
+    callback split-select-all();
+    callback split-deselect-all();
+    callback split-rescan();
+    callback split-add-manual(string);
+    callback split-close();
+
+    // 4. Server Published Addresses Modal
+    in property <bool> server-addr-open: false;
+    in property <[IpSelectItem]> server-ipv4-items: [];
+    in property <[IpSelectItem]> server-ipv6-items: [];
+    callback server-toggle-ipv4(int);
+    callback server-toggle-ipv6(int);
+    callback server-addr-save();
+    callback server-addr-cancel();
+
+    // 5. Offline IPDB Confirmation Modal
+    in property <bool> ipdb-confirm-open: false;
+    callback ipdb-confirm-install();
+    callback ipdb-confirm-cancel();
+
+    // 6. Map Pin Details / Socket Inspector Modal
+    in property <bool> details-modal-open: false;
+    in property <string> details-title: "";
+    in property <string> details-subtitle: "";
+    in property <string> details-raw-text: "";
+    in property <[PinConnDetailItem]> details-items: [];
+    callback details-copy(string);
+    callback details-open-in-live();
+    callback details-close();
+
+    property <bool> any-open: root.password-modal-open
+        || root.ovpn-auth-open
+        || root.split-modal-open
+        || root.server-addr-open
+        || root.ipdb-confirm-open
+        || root.details-modal-open;
+
+    visible: root.any-open;
+    background: #000000.with-alpha(0.58);
+
+    TouchArea { }
+
+    // -------- PASSWORD MODAL --------
+    if root.password-modal-open : Rectangle {
+        width: 360px;
+        height: pm_col.preferred-height + 24px;
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        pm_col := VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                MatIcon { commands: Mat.lock; width: 16px; height: 16px; tint: Theme.text-primary; y: (parent.height - 16px) / 2; }
+                Text { text: root.password-modal-title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+            }
+            if root.password-modal-subtitle != "" : Text {
+                text: root.password-modal-subtitle;
+                color: Theme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            MinimalLineInput {
+                text <=> root.password-modal-input;
+                placeholder: "Password";
+                is-password: true;
+                accepted => { root.password-submit(root.password-modal-input); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                ActionButton { label: "Cancel"; clicked => { root.password-cancel(); } }
+                ActionButton { label: "Connect"; accent: Theme.vpn-green; filled: true; clicked => { root.password-submit(root.password-modal-input); } }
+            }
+        }
+    }
+
+    // -------- OPENVPN AUTH MODAL --------
+    if root.ovpn-auth-open : Rectangle {
+        width: 370px;
+        height: oa_col.preferred-height + 24px;
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        oa_col := VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 8px;
+                MatIcon { commands: Mat.lock; width: 16px; height: 16px; tint: Theme.text-primary; y: (parent.height - 16px) / 2; }
+                Text { text: root.ovpn-auth-title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; horizontal-stretch: 1; }
+            }
+            MinimalLineInput { text <=> root.ovpn-auth-user; placeholder: "Username"; }
+            MinimalLineInput {
+                text <=> root.ovpn-auth-pass;
+                placeholder: "Password";
+                is-password: true;
+                accepted => { root.ovpn-auth-submit(root.ovpn-auth-user, root.ovpn-auth-pass); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                ActionButton { label: "Cancel"; clicked => { root.ovpn-auth-cancel(); } }
+                ActionButton { label: "Connect"; accent: Theme.vpn-green; filled: true; clicked => { root.ovpn-auth-submit(root.ovpn-auth-user, root.ovpn-auth-pass); } }
+            }
+        }
+    }
+
+    // -------- SPLIT TUNNELING APP PICKER MODAL --------
+    if root.split-modal-open : Rectangle {
+        width: min(520px, parent.width - 40px);
+        height: min(560px, parent.height - 40px);
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 9px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                Text { text: "Select Applications"; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                IconChipButton { mat: Mat.close; size: 24px; icon-size: 16px; borderless: true; clicked => { root.split-close(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                MinimalLineInput {
+                    horizontal-stretch: 1;
+                    text <=> root.split-search;
+                    placeholder: "Search apps...";
+                    font-size: 11px;
+                    edited(t) => { root.split-search-changed(t); }
+                }
+                ActionButton { label: "All"; btn-height: 29px; font-size: 11px; clicked => { root.split-select-all(); } }
+                ActionButton { label: "None"; btn-height: 29px; font-size: 11px; clicked => { root.split-deselect-all(); } }
+                ActionButton {
+                    label: root.split-scanning ? "..." : "Rescan";
+                    mat: Mat.refresh;
+                    has-icon: true;
+                    btn-height: 29px;
+                    font-size: 11px;
+                    clicked => { root.split-rescan(); }
+                }
+            }
+
+            ListView {
+                vertical-stretch: 1;
+                for app in root.split-app-rows : Rectangle {
+                    height: 38px;
+                    background: transparent;
+                    Rectangle {
+                        y: 2px;
+                        width: 100%;
+                        height: 34px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: app.selected ? Theme.vpn-green.with-alpha(0.55) : Theme.border-subtle;
+                        background: app.selected ? Theme.bg-active : (appta.has-hover ? Theme.bg-card-hover : Theme.bg-input);
+
+                        HorizontalLayout {
+                            padding-left: 9px;
+                            padding-right: 9px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                if app.has-icon : Image {
+                                    source: app.icon;
+                                    width: 20px;
+                                    height: 20px;
+                                    y: (parent.height - 20px) / 2;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        Text { text: app.friendly; color: Theme.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        if app.is-browser : Text { text: "Browser"; color: Theme.text-muted; font-size: 10px; vertical-alignment: center; }
+                                    }
+                                    Text {
+                                        text: app.exe + (app.pid-count > 0 ? " · " + app.pid-count : "");
+                                        color: Theme.text-muted;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                width: 16px;
+                                height: 16px;
+                                y: (parent.height - 16px) / 2;
+                                border-radius: 4px;
+                                border-width: 1px;
+                                border-color: app.selected ? Theme.vpn-green : Theme.border-strong;
+                                background: app.selected ? Theme.vpn-green : transparent;
+                                if app.selected : MatIcon {
+                                    commands: Mat.check;
+                                    width: 12px;
+                                    height: 12px;
+                                    x: 2px;
+                                    y: 2px;
+                                    tint: Theme.on-accent;
+                                }
+                            }
+                        }
+
+                        appta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.split-toggle-app(app.exe); }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                MinimalLineInput {
+                    text <=> root.split-manual-exe;
+                    placeholder: "Add executable (e.g. curl)...";
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    accepted => {
+                        root.split-add-manual(root.split-manual-exe);
+                        root.split-manual-exe = "";
+                    }
+                }
+                ActionButton {
+                    label: "Add";
+                    btn-height: 29px;
+                    font-size: 11px;
+                    clicked => {
+                        root.split-add-manual(root.split-manual-exe);
+                        root.split-manual-exe = "";
+                    }
+                }
+                ActionButton {
+                    label: "Done";
+                    accent: Theme.vpn-green;
+                    filled: true;
+                    btn-height: 29px;
+                    font-size: 11px;
+                    clicked => { root.split-close(); }
+                }
+            }
+        }
+    }
+
+    // -------- SERVER PUBLISHED ADDRESS SELECTION MODAL --------
+    if root.server-addr-open : Rectangle {
+        width: min(440px, parent.width - 40px);
+        height: min(440px, parent.height - 40px);
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 9px;
+            HorizontalLayout {
+                alignment: space-between;
+                Text { text: "Published IPs"; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                IconChipButton { mat: Mat.close; size: 22px; icon-size: 15px; borderless: true; clicked => { root.server-addr-cancel(); } }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+                VerticalLayout {
+                    spacing: 6px;
+                    padding: 4px;
+                    alignment: start;
+                    Text { text: "IPv4"; color: Theme.text-secondary; font-size: 11px; font-weight: 700; }
+                    for item[idx] in root.server-ipv4-items : FilterChip {
+                        label: item.ip;
+                        active: item.selected;
+                        show-dot: true;
+                        dot-color: Theme.vpn-green;
+                        clicked => { root.server-toggle-ipv4(idx); }
+                    }
+                    Text { text: "IPv6"; color: Theme.text-secondary; font-size: 11px; font-weight: 700; }
+                    for item[idx] in root.server-ipv6-items : FilterChip {
+                        label: item.ip;
+                        active: item.selected;
+                        show-dot: true;
+                        dot-color: Theme.vpn-green;
+                        clicked => { root.server-toggle-ipv6(idx); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                ActionButton { label: "Cancel"; clicked => { root.server-addr-cancel(); } }
+                ActionButton { label: "Save"; accent: Theme.vpn-green; filled: true; clicked => { root.server-addr-save(); } }
+            }
+        }
+    }
+
+    // -------- OFFLINE IPDB CONFIRMATION MODAL --------
+    if root.ipdb-confirm-open : Rectangle {
+        width: 370px;
+        height: ipdb_col.preferred-height + 24px;
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        ipdb_col := VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            Text { text: "Install Offline IP DB (~65 MB)?"; color: Theme.text-primary; font-size: 13px; font-weight: 700; }
+            Text {
+                text: "Downloads DB-IP City + ASN databases for offline geo lookups.";
+                color: Theme.text-secondary;
+                font-size: 11px;
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                ActionButton { label: "Cancel"; clicked => { root.ipdb-confirm-cancel(); } }
+                ActionButton { label: "Install"; accent: Theme.vpn-green; filled: true; clicked => { root.ipdb-confirm-install(); } }
+            }
+        }
+    }
+
+    // -------- SOCKET / PIN DETAILS MODAL --------
+    if root.details-modal-open : Rectangle {
+        width: min(600px, parent.width - 44px);
+        height: min(520px, parent.height - 44px);
+        background: Theme.bg-card;
+        border-radius: 10px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        VerticalLayout {
+            padding: 14px;
+            spacing: 9px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text { text: root.details-title; color: Theme.text-primary; font-size: 13px; font-weight: 700; overflow: elide; }
+                    if root.details-subtitle != "" : Text { text: root.details-subtitle; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                }
+                IconChipButton { mat: Mat.close; size: 22px; icon-size: 15px; borderless: true; clicked => { root.details-close(); } }
+            }
+
+            if root.details-raw-text != "" : Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg-input;
+                border-radius: 7px;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    content-width: self.width;
+                    VerticalLayout {
+                        padding: 10px;
+                        Text {
+                            text: root.details-raw-text;
+                            color: Theme.text-primary;
+                            font-family: "DejaVu Sans Mono";
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            if root.details-items.length > 0 && root.details-raw-text == "" : ListView {
+                vertical-stretch: 1;
+                for item in root.details-items : Rectangle {
+                    height: 50px;
+                    background: transparent;
+                    Rectangle {
+                        y: 2px;
+                        width: 100%;
+                        height: 46px;
+                        border-radius: 6px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: space-between;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: item.app-name + " · " + item.domain;
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: item.remote-ip + ":" + item.port + " · " + item.scope-label + (item.asn != "" ? " · " + item.asn : "");
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Text { text: item.proto + " · " + item.transfer; color: item.is-live ? Theme.vpn-green : Theme.text-secondary; font-size: 10px; horizontal-alignment: right; }
+                                Text { text: item.last-seen; color: Theme.text-muted; font-size: 10px; horizontal-alignment: right; }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: end;
+                if root.details-raw-text != "" : ActionButton {
+                    label: "Copy";
+                    mat: Mat.copy;
+                    has-icon: true;
+                    clicked => { root.details-copy(root.details-raw-text); }
+                }
+                if root.details-items.length > 0 : ActionButton {
+                    label: "Live View";
+                    accent: Theme.vpn-green;
+                    filled: true;
+                    clicked => { root.details-open-in-live(); }
+                }
+                ActionButton { label: "Close"; clicked => { root.details-close(); } }
+            }
+        }
+    }
+}

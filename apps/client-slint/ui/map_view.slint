@@ -1,0 +1,622 @@
+import {
+    Theme, Icons, ServerOptionItem, MapPinBadgeItem, MapBeaconLabelItem, MapCountryLabelItem, TorFlowNode,
+} from "theme.slint";
+import { Mat, MatIcon } from "mat_icons.slint";
+import {
+    ActionButton, IconChipButton, FilterChip, DropdownButton, MinimalLineInput,
+} from "widgets.slint";
+
+export component MapView inherits Rectangle {
+    in property <[ServerOptionItem]> servers: [];
+    in property <string> selected-server-name: "No nodes";
+    in property <string> selected-server-id: "";
+    in property <image> selected-server-flag;
+    in property <bool> selected-server-has-flag: false;
+    in property <bool> selected-server-online: false;
+    in property <bool> has-selected-server: false;
+    in-out property <string> manual-host-input: "";
+
+    in property <image> map-image;
+    in property <[MapPinBadgeItem]> pin-badges: [];
+    in property <[MapBeaconLabelItem]> beacon-labels: [];
+    in property <[MapCountryLabelItem]> country-labels: [];
+    in property <string> zoom-text: "1.0x";
+    in-out property <string> map-style: "builtin";
+    in property <string> map-style-label: "Vector";
+    in property <string> map-style-note: "";
+    in property <bool> tor-flow-visible: false;
+    in property <bool> tor-flow-bridges: false;
+    in property <float> tor-flow-progress: 0.0;
+    in property <float> tor-flow-spin: 0.0;
+    in property <bool> tor-flow-connected: false;
+    in property <bool> tor-guide-visible: false;
+    in property <string> tor-guide-text: "";
+
+    property <[TorFlowNode]> tor-nodes: root.tor-flow-bridges
+        ? [
+            { label: "Bridge", frac: 0.0, threshold: 0.06 },
+            { label: "Entry", frac: 0.3333, threshold: 0.30 },
+            { label: "Middle", frac: 0.6667, threshold: 0.58 },
+            { label: "Exit", frac: 1.0, threshold: 0.88 },
+        ]
+        : [
+            { label: "Entry", frac: 0.0, threshold: 0.06 },
+            { label: "Middle", frac: 0.5, threshold: 0.52 },
+            { label: "Exit", frac: 1.0, threshold: 0.90 },
+        ];
+
+    in-out property <bool> show-servers: true;
+    in-out property <bool> show-traffic: true;
+    in-out property <bool> show-beacon: true;
+    in-out property <bool> show-route: true;
+    in property <int> traffic-dot-count: 0;
+
+    in property <string> hover-title: "";
+    in property <string> hover-subtitle: "";
+    in property <length> hover-x: 0px;
+    in property <length> hover-y: 0px;
+
+    in property <bool> sticky-open: false;
+    in property <string> sticky-title: "";
+    in property <string> sticky-subtitle: "";
+    in property <string> sticky-rows-text: "";
+    in property <image> sticky-flag;
+    in property <bool> sticky-has-flag: false;
+    in property <int> sticky-live-count: 0;
+    in property <int> sticky-total-count: 0;
+
+    out property <float> map-w: self.width / 1px;
+    out property <float> map-h: self.height / 1px;
+
+    callback select-server(string);
+    callback connect-selected-server();
+    callback add-manual-host(string);
+    callback refresh-servers();
+    callback map-resized(float, float);
+    callback map-pan(float, float);
+    callback map-wheel(float, float, float);
+    callback map-hover(float, float);
+    callback map-hover-exit();
+    callback map-click(float, float);
+    callback map-double-click(float, float);
+    callback map-zoom-in();
+    callback map-zoom-out();
+    callback map-reset();
+    callback toggle-map-layers();
+    callback set-map-style(string);
+    callback dismiss-tor-guide();
+    callback sticky-open-details();
+    callback sticky-open-live();
+    callback sticky-close();
+
+    property <bool> server-menu-open: false;
+    property <bool> add-host-open: false;
+
+    clip: true;
+    background: Theme.bg-root;
+
+    changed width => { root.map-resized(self.width / 1px, self.height / 1px); }
+    changed height => { root.map-resized(self.width / 1px, self.height / 1px); }
+
+    // Full-bleed edge-to-edge 2D world map image
+    Image {
+        source: root.map-image;
+        width: 100%;
+        height: 100%;
+        image-fit: fill;
+    }
+
+    // Native GPU-rendered Country Labels at zoomed views
+    for lbl in root.country-labels : Text {
+        x: lbl.x - self.preferred-width / 2;
+        y: lbl.y - self.preferred-height / 2;
+        text: lbl.name;
+        color: Theme.map-label.with-alpha(0.8);
+        font-size: 10px;
+        font-weight: 600;
+    }
+
+    // Crisp Traffic Cluster Count Badges
+    for bd in root.pin-badges : Rectangle {
+        x: bd.x;
+        y: bd.y;
+        width: max(18px, txt.preferred-width + 8px);
+        height: 16px;
+        border-radius: 8px;
+        background: bd.selected ? Theme.warn-amber : Theme.live-red;
+        border-width: 1px;
+        border-color: Theme.bg-root;
+        txt := Text {
+            text: bd.text;
+            color: bd.selected ? Theme.on-accent : #ffffff;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Clean Monochrome Beacon Callouts
+    for b in root.beacon-labels : Rectangle {
+        x: b.x - (blbl.preferred-width + 12px) / 2;
+        y: b.y;
+        width: blbl.preferred-width + 12px;
+        height: 18px;
+        border-radius: 5px;
+        background: Theme.bg-popup.with-alpha(0.92);
+        border-width: 1px;
+        border-color: b.kind == 2 ? Theme.tor-purple
+            : (b.kind == 1 ? Theme.vpn-green
+            : (b.kind == 3 ? Theme.warn-amber : Theme.border-strong));
+        blbl := Text {
+            text: b.text;
+            color: Theme.text-primary;
+            font-size: 9px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Map Interaction TouchArea
+    TouchArea {
+        property <bool> dragging: false;
+        property <bool> dragged: false;
+        property <length> press-x: 0px;
+        property <length> press-y: 0px;
+        property <length> last-x: 0px;
+        property <length> last-y: 0px;
+
+        mouse-cursor: self.dragging ? grabbing : crosshair;
+
+        changed has-hover => {
+            if !self.has-hover {
+                root.map-hover-exit();
+            }
+        }
+
+        pointer-event(ev) => {
+            if ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left {
+                self.dragging = true;
+                self.dragged = false;
+                self.press-x = self.mouse-x;
+                self.press-y = self.mouse-y;
+                self.last-x = self.mouse-x;
+                self.last-y = self.mouse-y;
+            } else if ev.kind == PointerEventKind.move {
+                if self.dragging {
+                    if abs(self.mouse-x - self.press-x) + abs(self.mouse-y - self.press-y) > 3px {
+                        self.dragged = true;
+                    }
+                    if self.dragged {
+                        root.map-pan((self.mouse-x - self.last-x) / 1px, (self.mouse-y - self.last-y) / 1px);
+                    }
+                    self.last-x = self.mouse-x;
+                    self.last-y = self.mouse-y;
+                } else {
+                    root.map-hover(self.mouse-x / 1px, self.mouse-y / 1px);
+                }
+            } else if ev.kind == PointerEventKind.up && ev.button == PointerEventButton.left {
+                if self.dragging && !self.dragged {
+                    root.map-click(self.mouse-x / 1px, self.mouse-y / 1px);
+                }
+                self.dragging = false;
+            } else if ev.kind == PointerEventKind.cancel {
+                self.dragging = false;
+                root.map-hover-exit();
+            }
+        }
+
+        double-clicked => {
+            root.map-double-click(self.mouse-x / 1px, self.mouse-y / 1px);
+        }
+
+        scroll-event(ev) => {
+            if ev.delta-y != 0px {
+                root.map-wheel(ev.delta-y / 1px, self.mouse-x / 1px, self.mouse-y / 1px);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Map style quick-switch (same setting as Settings → Connection map → Map type)
+    Rectangle {
+        x: 12px;
+        y: 12px;
+        width: style_row.preferred-width + 6px;
+        height: 28px;
+        clip: true;
+        background: Theme.bg-card.with-alpha(0.92);
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        style_row := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            for st in [
+                { id: "builtin", label: "Built-in" },
+                { id: "globe", label: "Globe" },
+                { id: "dark", label: "Dark" },
+                { id: "street", label: "Street" },
+                { id: "satellite", label: "Satellite" },
+                { id: "esri", label: "Esri" },
+                { id: "nasa", label: "NASA" },
+                { id: "terrain", label: "Terrain" },
+                { id: "cesium", label: "Cesium" },
+            ] : FilterChip {
+                label: st.label;
+                active: root.map-style == st.id;
+                clicked => {
+                    root.map-style = st.id;
+                    root.set-map-style(st.id);
+                }
+            }
+        }
+    }
+
+    if root.map-style-note != "" : Rectangle {
+        x: 12px;
+        y: 46px;
+        width: min(440px, max(220px, note_txt.preferred-width + 18px));
+        height: note_txt.preferred-height + 10px;
+        background: Theme.bg-popup.with-alpha(0.95);
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        note_txt := Text {
+            x: 9px;
+            y: 5px;
+            width: parent.width - 18px;
+            text: root.map-style-note;
+            color: Theme.warn-amber;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+
+    // Tor 3-hop (Entry → Middle → Exit) / 4-hop with bridges (Bridge → Entry → Middle → Exit)
+    // loading pill with a round orbiting-disc spinner. Shown only for Tor sessions.
+    if root.tor-flow-visible : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: 50px;
+        width: root.tor-flow-bridges ? 430px : 350px;
+        height: 84px;
+        border-radius: 12px;
+        background: Theme.bg-popup.with-alpha(0.95);
+        border-width: 1px;
+        border-color: Theme.tor-purple.with-alpha(root.tor-flow-connected ? 0.75 : 0.45);
+
+        // Round disc: orbit dots + Tor glyph, purple ring breathes while connected
+        Rectangle {
+            x: 12px;
+            y: 20px;
+            width: 44px;
+            height: 44px;
+            border-radius: 22px;
+            background: Theme.tor-purple.with-alpha(0.13);
+            border-width: 2px;
+            border-color: Theme.tor-purple.with-alpha(0.30 + 0.35 * (0.5 + 0.5 * sin(root.tor-flow-spin * 360deg)));
+            for i in [0, 1, 2] : Rectangle {
+                property <angle> a: (root.tor-flow-spin * 360deg) + (i * 120deg);
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: Theme.tor-purple-bright;
+                x: 19.5px + cos(self.a) * 17px;
+                y: 19.5px + sin(self.a) * 17px;
+            }
+            MatIcon {
+                commands: root.tor-flow-connected ? Mat.lock : Mat.public;
+                width: 20px;
+                height: 20px;
+                x: 12px;
+                y: 12px;
+                tint: root.tor-flow-connected ? Theme.tor-purple-bright : Theme.text-secondary;
+            }
+        }
+
+        Rectangle {
+            x: 66px;
+            y: 12px;
+            width: parent.width - 78px;
+            height: 60px;
+            property <length> pad: 10px;
+            property <float> p: clamp(root.tor-flow-progress, 0.0, 1.0);
+
+            // track + purple fill
+            Rectangle { x: 10px; y: 14px; width: parent.width - 20px; height: 4px; border-radius: 2px; background: Theme.border-subtle; }
+            Rectangle {
+                x: 10px; y: 14px; height: 4px; border-radius: 2px;
+                width: (parent.width - 20px) * parent.p;
+                background: Theme.tor-purple;
+            }
+            // nodes
+            for nd in root.tor-nodes : Rectangle {
+                x: 10px + nd.frac * (parent.width - 20px) - 7px;
+                y: 9px;
+                width: 14px;
+                height: 14px;
+                border-radius: 7px;
+                property <bool> lit: parent.p >= nd.threshold;
+                background: self.lit ? Theme.tor-purple : Theme.bg-input;
+                border-width: 2px;
+                border-color: self.lit ? Theme.tor-purple-bright : Theme.border-strong;
+                if self.lit : Rectangle {
+                    x: -5px; y: -5px;
+                    width: 24px; height: 24px;
+                    border-radius: 12px;
+                    background: transparent;
+                    border-width: 1px;
+                    border-color: Theme.tor-purple.with-alpha(0.18 + 0.30 * (0.5 + 0.5 * sin(root.tor-flow-spin * 360deg)));
+                }
+            }
+            // labels
+            for nd in root.tor-nodes : Text {
+                x: 10px + nd.frac * (parent.width - 20px) - self.preferred-width / 2;
+                y: 34px;
+                text: nd.label;
+                color: parent.p >= nd.threshold ? Theme.text-primary : Theme.text-muted;
+                font-size: 11px;
+                font-weight: parent.p >= nd.threshold ? 700 : 500;
+            }
+        }
+    }
+
+    // Temporary "How Tor works" note: shows for 10 s after Tor connects, then disappears
+    if root.tor-guide-visible && root.tor-guide-text != "" : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: parent.height - 158px;
+        width: min(620px, max(260px, parent.width - 32px));
+        height: tg_col.preferred-height + 20px;
+        border-radius: 10px;
+        background: Theme.bg-popup.with-alpha(0.96);
+        border-width: 1px;
+        border-color: Theme.tor-purple.with-alpha(0.55);
+
+        tg_col := HorizontalLayout {
+            padding: 10px;
+            spacing: 9px;
+
+            MatIcon {
+                commands: Mat.public;
+                width: 22px;
+                height: 22px;
+                y: 2px;
+                tint: Theme.tor-purple-bright;
+            }
+            VerticalLayout {
+                spacing: 3px;
+                horizontal-stretch: 1;
+                Text {
+                    text: "How Tor works";
+                    color: Theme.tor-purple-bright;
+                    font-size: 12px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.tor-guide-text;
+                    color: Theme.text-secondary;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+            IconChipButton {
+                icon-size: 16px;
+                mat: Mat.close;
+                size: 26px;
+                borderless: true;
+                y: 0px;
+                clicked => { root.dismiss-tor-guide(); }
+            }
+        }
+    }
+
+    // Hover Tooltip Card
+    if root.hover-title != "" && !root.sticky-open : Rectangle {
+        x: min(max(12px, root.hover-x + 14px), max(12px, parent.width - self.width - 12px));
+        y: min(max(12px, root.hover-y - 12px), max(12px, parent.height - self.height - 54px));
+        width: clamp(ht_col.preferred-width + 20px, 140px, 260px);
+        height: ht_col.preferred-height + 14px;
+        background: Theme.bg-popup.with-alpha(0.95);
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        ht_col := VerticalLayout {
+            padding: 7px;
+            spacing: 2px;
+            Text {
+                text: root.hover-title;
+                color: Theme.text-primary;
+                font-size: 11px;
+                font-weight: 700;
+                wrap: word-wrap;
+            }
+            if root.hover-subtitle != "" : Text {
+                text: root.hover-subtitle;
+                color: Theme.text-secondary;
+                font-size: 10px;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    // Sticky Pin Detail Card
+    if root.sticky-open : Rectangle {
+        x: 12px;
+        y: parent.height - self.height - 50px;
+        width: 296px;
+        height: sc_col.preferred-height + 16px;
+        background: Theme.bg-popup.with-alpha(0.96);
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+
+        sc_col := VerticalLayout {
+            padding: 9px;
+            spacing: 6px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 7px;
+                    horizontal-stretch: 1;
+                    if root.sticky-has-flag : Image {
+                        source: root.sticky-flag;
+                        width: 18px;
+                        height: 13px;
+                        y: (parent.height - 13px) / 2;
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Text {
+                            text: root.sticky-title;
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 700;
+                            overflow: elide;
+                        }
+                        Text {
+                            text: root.sticky-subtitle;
+                            color: Theme.text-secondary;
+                            font-size: 10px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                IconChipButton {
+                    mat: Mat.close;
+                    size: 20px;
+                    icon-size: 17px;
+                    borderless: true;
+                    clicked => { root.sticky-close(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.border-subtle; }
+
+            Text {
+                text: root.sticky-rows-text;
+                color: Theme.text-secondary;
+                font-size: 10px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    label: "Details (" + root.sticky-total-count + ")";
+                    btn-height: 25px;
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    clicked => { root.sticky-open-details(); }
+                }
+                ActionButton {
+                    label: "View Live (" + root.sticky-live-count + ")";
+                    accent: Theme.vpn-green;
+                    filled: true;
+                    btn-height: 25px;
+                    font-size: 11px;
+                    horizontal-stretch: 1;
+                    clicked => { root.sticky-open-live(); }
+                }
+            }
+        }
+    }
+
+    // Bottom-Left Layer Chips HUD (monochrome neutral with subtle indicator dots)
+    Rectangle {
+        x: 12px;
+        y: parent.height - 40px;
+        width: hud_left.preferred-width;
+        height: 28px;
+        background: Theme.bg-card.with-alpha(0.92);
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        hud_left := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            FilterChip {
+                label: "Traffic (" + root.traffic-dot-count + ")";
+                active: root.show-traffic;
+                show-dot: true;
+                dot-color: Theme.live-red;
+                clicked => {
+                    root.show-traffic = !root.show-traffic;
+                    root.toggle-map-layers();
+                }
+            }
+            FilterChip {
+                label: "Us";
+                active: root.show-beacon;
+                show-dot: true;
+                dot-color: Theme.text-primary;
+                clicked => {
+                    root.show-beacon = !root.show-beacon;
+                    root.toggle-map-layers();
+                }
+            }
+            FilterChip {
+                label: "Route";
+                active: root.show-route;
+                show-dot: true;
+                dot-color: Theme.tor-purple;
+                clicked => {
+                    root.show-route = !root.show-route;
+                    root.toggle-map-layers();
+                }
+            }
+        }
+    }
+
+    // Bottom-Right Minimal Zoom HUD
+    Rectangle {
+        x: parent.width - self.width - 12px;
+        y: parent.height - 40px;
+        width: hud_right.preferred-width;
+        height: 28px;
+        background: Theme.bg-card.with-alpha(0.92);
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-subtle;
+
+        hud_right := HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            Text {
+                text: " " + root.zoom-text + " ";
+                color: Theme.text-muted;
+                font-size: 10px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            IconChipButton {
+                mat: Mat.remove;
+                size: 24px;
+                icon-size: 16px;
+                borderless: true;
+                clicked => { root.map-zoom-out(); }
+            }
+            IconChipButton {
+                mat: Mat.add;
+                size: 24px;
+                icon-size: 16px;
+                borderless: true;
+                clicked => { root.map-zoom-in(); }
+            }
+            IconChipButton {
+                mat: Mat.my_location;
+                size: 24px;
+                icon-size: 16px;
+                borderless: true;
+                clicked => { root.map-reset(); }
+            }
+        }
+    }
+
+}

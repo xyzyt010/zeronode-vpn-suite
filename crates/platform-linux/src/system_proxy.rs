@@ -49,6 +49,75 @@ impl ProxyGuard {
     }
 }
 
+/// Apply a plain proxy as the OS system proxy (user session).
+///
+/// - SOCKS4/SOCKS5 → gsettings `socks host/port` (+ `ALL_PROXY` env).
+/// - HTTP/HTTPS    → gsettings `http/https host/port` (+ `HTTP(S)_PROXY`).
+/// Mode is set to `manual` with localhost/private ranges ignored.
+/// Returns true when the settings call succeeded; false means "not applied"
+/// (no gsettings, no D-Bus session) — the caller keeps the verified
+/// direct-dial state and says so instead of pretending.
+pub fn apply(
+    host: &str,
+    port: u16,
+    kind: vpn_suite_core::proxy::ProxyKind,
+    _username: Option<String>,
+) -> bool {
+    use vpn_suite_core::proxy::ProxyKind;
+    if !crate::common::command_exists("gsettings") {
+        tracing::info!("system_proxy: gsettings not available, skip apply");
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::var("DBUS_SESSION_BUS_ADDRESS").is_err()
+        && crate::elevation::current_uid() == Some(0)
+    {
+        tracing::info!("system_proxy: root without user D-Bus session, skip apply");
+        return false;
+    }
+    if host.trim().is_empty() || port == 0 {
+        return false;
+    }
+    let port_str = port.to_string();
+    let quoted_host = format!("'{host}'");
+    let ok = match kind {
+        ProxyKind::Socks4 | ProxyKind::Socks5 => {
+            let a = ProxyGuard::set("org.gnome.system.proxy.socks host", &quoted_host);
+            let b = ProxyGuard::set("org.gnome.system.proxy.socks port", &port_str);
+            std::env::set_var(
+                "ALL_PROXY",
+                format!("{}://{host}:{port}", kind.url_scheme()),
+            );
+            a && b
+        }
+        ProxyKind::Http => {
+            let a = ProxyGuard::set("org.gnome.system.proxy.http host", &quoted_host);
+            let b = ProxyGuard::set("org.gnome.system.proxy.http port", &port_str);
+            std::env::set_var("HTTP_PROXY", format!("http://{host}:{port}"));
+            a && b
+        }
+        ProxyKind::Https => {
+            let a = ProxyGuard::set("org.gnome.system.proxy.https host", &quoted_host);
+            let b = ProxyGuard::set("org.gnome.system.proxy.https port", &port_str);
+            std::env::set_var("HTTPS_PROXY", format!("https://{host}:{port}"));
+            a && b
+        }
+    };
+    let mode = ProxyGuard::set("org.gnome.system.proxy mode", "'manual'");
+    let ignore = "['localhost', '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', '::1']";
+    let _ = ProxyGuard::set("org.gnome.system.proxy ignore-hosts", ignore);
+    if ok && mode {
+        tracing::info!(
+            "system_proxy: applied {} {host}:{port} via gsettings",
+            kind.display_name()
+        );
+        true
+    } else {
+        tracing::warn!("system_proxy: apply reported failure");
+        false
+    }
+}
+
 /// Enable SOCKS5 system proxy at 127.0.0.1:port.
 /// Also sets http/https to same SOCKS via env-compatible? We use SOCKS only per ss.txt.
 ///

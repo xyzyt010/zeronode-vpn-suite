@@ -1,0 +1,50 @@
+[package]
+name = "vpn-client-slint"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ZeroNode VPN lightweight minimalist Slint desktop client"
+build = "build.rs"
+
+[[bin]]
+name = "vpn-client-slint"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono = "0.4.45"
+image.workspace = true
+reqwest = { version = "0.13.4", features = ["socks", "json"] }
+resvg = "0.37.0"
+serde_json = "1.0.150"
+slint = { version = "1.18.1", default-features = false, features = [
+    "compat-1-2",
+    "std",
+    "backend-winit",
+    "backend-winit-wayland",
+    "backend-winit-x11",
+    "renderer-skia-opengl",
+    "renderer-femtovg",
+    "renderer-software",
+    "software-renderer-path",
+    "software-renderer-systemfonts",
+    "accessibility",
+] }
+tiny-skia = "0.11.4"
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+vpn-client-backend = { path = "../../crates/client-backend" }
+vpn-suite-core = { path = "../../crates/core" }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = "0.15"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3.7", default-features = false, features = ["async-io"] }
+libc = "0.2"
+vpn-platform-linux = { path = "../../crates/platform-linux" }
+
+[build-dependencies]
+serde_json = "1.0.150"
+slint-build = "1.18.1"

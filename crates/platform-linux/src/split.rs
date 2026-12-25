@@ -291,12 +291,19 @@ fn cgroup_rel(name: &str) -> String {
 }
 
 /// Move every running process whose exe basename matches `app` into `dir`.
+/// Matching is alias-aware: distro package names rarely equal the real exe
+/// (`brave-browser-stable` in the .desktop file vs the `brave` binary at
+/// /opt/brave.com/brave/brave). Selecting EITHER name must catch the real
+/// processes — otherwise the split reports success with 0 placed and the
+/// app silently rides direct ("connected but browser shows the real IP").
 /// Returns how many pids were moved.
 fn move_app_pids(app: &str, dir: &str) -> usize {
     let mut moved = 0;
-    for pid in crate::procfs::find_pids_by_name(app) {
-        if std::fs::write(format!("{dir}/cgroup.procs"), pid.to_string()).is_ok() {
-            moved += 1;
+    for variant in crate::procfs::expand_app_aliases(app) {
+        for pid in crate::procfs::find_pids_by_name(&variant) {
+            if std::fs::write(format!("{dir}/cgroup.procs"), pid.to_string()).is_ok() {
+                moved += 1;
+            }
         }
     }
     moved
@@ -380,6 +387,136 @@ fn add_route_to_table(line: &str, table: &str) {
 // ---------------------------------------------------------------------------
 // public API
 // ---------------------------------------------------------------------------
+
+/// Read-only diagnostics snapshot for connection logging: routes, policy
+/// rules, cgroup membership (pid → exe), resolver state and the split
+/// state itself. Returned as JSON so the GUI can log it verbatim into
+/// `vpn-client.log` (user-readable) after every split apply — no more
+/// post-hoc guessing when "selected app works, rest is offline".
+pub fn split_diag() -> serde_json::Value {
+    fn cmd_lines(_prog: &str, args: &[&str], max: usize) -> Vec<String> {
+        ip_out(args)
+            .lines()
+            .take(max)
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+    // Cgroup members with exe names (proves which processes ride the TUN).
+    let mut cgroups = serde_json::Map::new();
+    if let Ok(entries) = std::fs::read_dir(CGROUP_ROOT) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let procs_path = path.join("cgroup.procs");
+            let mut members: Vec<String> = Vec::new();
+            if let Ok(content) = std::fs::read_to_string(&procs_path) {
+                for pid in content.split_whitespace().take(40) {
+                    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+                        .ok()
+                        .and_then(|p| {
+                            p.file_name().map(|s| s.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_else(|| String::from("?"));
+                    members.push(format!("{pid}:{exe}"));
+                }
+                let total = content.split_whitespace().count();
+                if total > members.len() {
+                    members.push(format!("…+{} more", total - members.len()));
+                }
+            }
+            cgroups.insert(name, serde_json::Value::Array(
+                members.into_iter().map(serde_json::Value::String).collect(),
+            ));
+        }
+    }
+    let resolv_link = std::fs::read_link("/etc/resolv.conf")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| String::from("(not a symlink)"));
+    let resolv_ns: Vec<String> = std::fs::read_to_string("/etc/resolv.conf")
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let t = l.trim();
+            t.strip_prefix("nameserver").map(|s| s.trim().to_string())
+        })
+        .take(4)
+        .collect();
+    // Bind-mount detection: tproxy-config shadows /etc/resolv.conf with a
+    // TUN-DNS file while the tunnel is up (this is what routes every app's
+    // name resolution through Tor — the prime suspect when direct apps go
+    // dark while the selected app works).
+    let resolv_mountinfo = std::fs::read_to_string("/proc/self/mountinfo")
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| l.contains("/etc/resolv.conf"))
+        .take(2)
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let (st_active, st_mode, st_apps) = split_status();
+    // iptables cgroup/fwmark state (best effort: unreadable unprivileged).
+    let mangle_out: Vec<String> = std::process::Command::new("iptables")
+        .args(["-t", "mangle", "-L", "OUTPUT", "-n", "-v"])
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default()
+        .lines()
+        .take(12)
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    serde_json::json!({
+        "split_active": st_active,
+        "split_mode": st_mode,
+        "split_apps": st_apps,
+        "main_routes": cmd_lines("ip", &["-4", "route", "show", "table", "main"], 16),
+        "table_77": cmd_lines("ip", &["-4", "route", "show", "table", TABLE_VPN], 16),
+        "table_78": cmd_lines("ip", &["-4", "route", "show", "table", TABLE_PHYS], 8),
+        "table_100": cmd_lines("ip", &["-4", "route", "show", "table", "100"], 8),
+        "ip_rules": cmd_lines("ip", &["rule", "show"], 10),
+        "cgroups": cgroups,
+        "resolv_link": resolv_link,
+        "resolv_nameservers": resolv_ns,
+        "resolv_bind_mounts": resolv_mountinfo,
+        "ipv6_all_disabled": std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
+            .map(|s| s.trim().to_string()).unwrap_or_default(),
+        "iptables_mangle_output": mangle_out,
+    })
+}
+
+/// Append one line to the shared tunnel log next to the installed binary
+/// (same file `socks_tun` uses) so split apply/clear/diagnostics are in one
+/// root-owned, user-readable place next to the helper journal.
+fn split_log(msg: &str) {
+    let line = format!(
+        "[{}] {msg}\n",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    );
+    let candidates = [
+        std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("socks-tunnel.log"))),
+        Some(std::env::temp_dir().join("zeronode-socks-tunnel.log")),
+    ];
+    for path in candidates.into_iter().flatten() {
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            use std::io::Write;
+            let _ = f.write_all(line.as_bytes());
+            break;
+        }
+    }
+}
 
 /// Snapshot for status replies: (active, mode, app count).
 pub fn split_status() -> (bool, String, usize) {
@@ -474,6 +611,33 @@ pub fn apply_split_tunnel(mode_str: &str, apps: Vec<String>) -> Result<String, S
         }
         // Remember the exact specs so clear/disconnect can restore main.
         saved_moved = moved;
+        // Critical: some transports (pppd-style PPTP, OpenVPN --redirect-gateway)
+        // REMOVE the physical default when the tunnel goes up, leaving only an
+        // endpoint /32 pin. After moving the tunnel catch-alls out, main would
+        // then have NO default at all — every non-VPN app loses the internet
+        // ("isolation kills everything"). Restore the physical default into
+        // main when it is missing so bypass traffic has a direct path.
+        let main_now = main_routes();
+        let main_has_phys_default = main_now.iter().any(|l| {
+            let t: Vec<&str> = l.split_whitespace().collect();
+            if t.first() != Some(&"default") {
+                return false;
+            }
+            let mut dev = "";
+            let mut i = 0;
+            while i + 1 < t.len() {
+                if t[i] == "dev" {
+                    dev = t[i + 1];
+                }
+                i += 1;
+            }
+            dev == phys
+        });
+        if !main_has_phys_default {
+            let _ = ip(&[
+                "-4", "route", "replace", "default", "via", &gw, "dev", &phys,
+            ]);
+        }
     }
 
     // Physical mirror table 78 (used by AllExceptThese; harmless otherwise).
@@ -512,13 +676,20 @@ pub fn apply_split_tunnel(mode_str: &str, apps: Vec<String>) -> Result<String, S
         SplitMode::OnlyThese => "only the selected apps use the VPN",
         SplitMode::AllExceptThese => "everything except the selected apps uses the VPN",
     };
-    Ok(format!(
+    let msg = format!(
         "split tunneling on ({what}): {} app{}, {} running process{} placed",
         apps.len(),
         if apps.len() == 1 { "" } else { "s" },
         n,
         if n == 1 { "" } else { "es" },
-    ))
+    );
+    // Connection log: full network state at apply time (routes, rules,
+    // cgroup members, resolver). This is the record that answers "why are
+    // the non-selected apps offline" — journal + socks-tunnel.log.
+    let diag = split_diag();
+    tracing::info!("{msg}; diag={diag}");
+    split_log(&format!("APPLY {msg}; diag={diag}"));
+    Ok(msg)
 }
 
 /// Tear everything down and — for OnlyThese — restore the exact tunnel routes
@@ -537,8 +708,7 @@ pub fn clear_split_tunnel() -> Result<String, String> {
 
     let prev = SPLIT_STATE.lock().map_err(|e| format!("split lock: {e}"))?.take();
     if let Some(applied) = prev {
-        if applied.mode == SplitMode::OnlyThese {
-            for line in &applied.moved_routes {
+        if applied.mode == SplitMode::OnlyThese {            for line in &applied.moved_routes {
                 let (dst, dev) = route_dst_dev(line);
                 if dev.is_empty() || !iface_up(&dev) {
                     continue; // tunnel already gone — its teardown owns this.
@@ -557,8 +727,12 @@ pub fn clear_split_tunnel() -> Result<String, String> {
                 let _ = ip(&add);
             }
         }
+        let diag = split_diag();
+        tracing::info!("split clear done; diag={diag}");
+        split_log(&format!("CLEAR done; diag={diag}"));
         return Ok("split tunneling off".to_string());
     }
+    tracing::info!("split clear: already off");
     Ok("split tunneling already off".to_string())
 }
 
@@ -593,5 +767,29 @@ fn stop_monitor() {
         if let Some(stop) = slot.take() {
             stop.store(true, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aliases_cover_packaging_names() {
+        // Either side of the pair must catch the real processes.
+        for (a, b) in [            ("brave", "brave-browser-stable"),
+            ("brave-browser-stable", "brave"),
+            ("google-chrome-stable", "chrome"),
+            ("chromium-browser", "chromium"),
+        ] {
+            let expanded = crate::procfs::expand_app_aliases(a);
+            assert!(expanded.contains(&a.to_string()));
+            assert!(
+                expanded.contains(&b.to_string()),
+                "{a} should expand to include {b}: {expanded:?}"
+            );
+        }
+        // Unknown names still match themselves exactly.
+        assert_eq!(crate::procfs::expand_app_aliases("myapp"), vec!["myapp".to_string()]);
     }
 }

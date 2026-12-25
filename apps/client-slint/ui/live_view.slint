@@ -1,0 +1,608 @@
+import { ListView } from "std-widgets.slint";
+import { Theme, Icons, LiveRowItem } from "theme.slint";
+import { Mat, MatIcon } from "mat_icons.slint";
+import {
+    RotatingChevron, ActionButton, IconChipButton, FilterChip, DropdownButton, MinimalLineInput,
+} from "widgets.slint";
+
+export component LiveConnectionsView inherits Rectangle {
+    in property <int> live-count: 0;
+    in property <int> ended-count: 0;
+    in property <int> app-count: 0;
+    in property <int> lan-count: 0;
+    in property <int> secure-dns-hits: 0;
+    in property <string> capture-status: "";
+    in property <string> updated-ago-text: "";
+    in property <bool> conn-geo-enabled: true;
+
+    in-out property <string> search-text: "";
+    in property <string> app-filter-label: "All apps";
+    in property <[string]> app-filter-options: ["All apps"];
+    in-out property <int> view-mode: 2;
+    in-out property <int> proto-filter: 0;
+    in-out property <int> kind-filter: 0;
+    in-out property <bool> bittorrent-mode: false;
+    in property <[LiveRowItem]> rows: [];
+
+    callback search-changed(string);
+    callback select-app-filter(int);
+    callback set-view-mode(int);
+    callback set-proto-filter(int);
+    callback set-kind-filter(int);
+    callback toggle-bittorrent();
+    callback scan-now();
+    callback open-dns-settings();
+    callback toggle-group(string);
+    callback toggle-expand-row(string);
+    callback open-row-details(string);
+    callback copy-text(string);
+
+    property <bool> app-menu-open: false;
+    property <bool> filters-drawer-open: false;
+
+    background: Theme.bg-root;
+
+    VerticalLayout {
+        spacing: 0px;
+
+        // Compact 44px Summary Header
+        Rectangle {
+            height: 44px;
+            background: Theme.bg-surface;
+
+            Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 10px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: "Connections";
+                        color: Theme.text-primary;
+                        font-size: 13px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.live-count + " live · " + root.app-count + " apps · " + root.ended-count + " ended";
+                        color: Theme.text-secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    horizontal-stretch: 1;
+                    Text {
+                        text: root.capture-status + (root.updated-ago-text != "" ? " · " + root.updated-ago-text : "");
+                        color: Theme.text-muted;
+                        font-size: 10px;
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                    ActionButton {
+                        y: (parent.height - self.height) / 2;
+                        label: "Scan";
+                        mat: Mat.refresh;
+                        has-icon: true;
+                        btn-height: 26px;
+                        font-size: 11px;
+                        clicked => { root.scan-now(); }
+                    }
+                }
+            }
+        }
+
+        // Single Clean Search / View Row (extra filters live inside the collapsible Filters drawer below)
+        Rectangle {
+            height: 42px;
+            background: Theme.bg-root;
+            Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+
+                MinimalLineInput {
+                    y: (parent.height - 28px) / 2;
+                    input-height: 28px;
+                    horizontal-stretch: 1;
+                    text <=> root.search-text;
+                    placeholder: "Search domain, IP, app...";
+                    font-size: 11px;
+                    edited(t) => { root.search-changed(t); }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 0.35;
+                    min-width: 105px;
+                    max-width: 160px;
+                    DropdownButton {
+                        y: (parent.height - 28px) / 2;
+                        btn-height: 28px;
+                        width: 100%;
+                        text: root.app-filter-label;
+                        open: root.app-menu-open;
+                        clicked => { root.app-menu-open = !root.app-menu-open; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 3px;
+                    height: 24px;
+                    y: (parent.height - 24px) / 2;
+                    FilterChip { label: "App"; active: root.view-mode == 2; clicked => { root.set-view-mode(2); } }
+                    FilterChip { label: "Country"; active: root.view-mode == 1; clicked => { root.set-view-mode(1); } }
+                    FilterChip { label: "Flat"; active: root.view-mode == 0; clicked => { root.set-view-mode(0); } }
+                }
+
+                FilterChip {
+                    y: (parent.height - 24px) / 2;
+                    label: "Filters";
+                    mat: Mat.filter;
+                    has-icon: true;
+                    active: root.filters-drawer-open || root.proto-filter != 0 || root.kind-filter != 0 || root.bittorrent-mode;
+                    show-dot: root.proto-filter != 0 || root.kind-filter != 0 || root.bittorrent-mode;
+                    dot-color: Theme.vpn-green;
+                    clicked => { root.filters-drawer-open = !root.filters-drawer-open; }
+                }
+            }
+        }
+
+        // Collapsible Filters Drawer (Proto + Endpoint Type + P2P)
+        if root.filters-drawer-open : Rectangle {
+            height: 36px;
+            background: Theme.bg-surface;
+            Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border-subtle; }
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 12px;
+                alignment: start;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    height: 24px;
+                    y: (parent.height - 24px) / 2;
+                    FilterChip { label: "All proto"; active: root.proto-filter == 0; clicked => { root.set-proto-filter(0); } }
+                    FilterChip { label: "TCP"; active: root.proto-filter == 1; show-dot: true; dot-color: Theme.vpn-green; clicked => { root.set-proto-filter(1); } }
+                    FilterChip { label: "UDP"; active: root.proto-filter == 2; show-dot: true; dot-color: Theme.udp-blue; clicked => { root.set-proto-filter(2); } }
+                }
+
+                Rectangle { width: 1px; height: 16px; y: 10px; background: Theme.border-subtle; }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    height: 24px;
+                    y: (parent.height - 24px) / 2;
+                    FilterChip { label: "Domains"; active: root.kind-filter == 1; clicked => { root.set-kind-filter(root.kind-filter == 1 ? 0 : 1); } }
+                    FilterChip { label: "Bare IPs"; active: root.kind-filter == 2; clicked => { root.set-kind-filter(root.kind-filter == 2 ? 0 : 2); } }
+                    FilterChip { label: "P2P"; active: root.bittorrent-mode; show-dot: true; dot-color: Theme.warn-amber; clicked => { root.toggle-bittorrent(); } }
+                }
+            }
+        }
+
+        // Compact Secure DNS alert ONLY when bypass detected
+        if root.secure-dns-hits > 0 : Rectangle {
+            height: 32px;
+            background: Theme.warn-amber.with-alpha(0.08);
+            Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Theme.border-subtle; }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: space-between;
+                Text {
+                    text: root.secure-dns-hits + " flow(s) bypassed OS DNS via browser DoH";
+                    color: Theme.warn-amber;
+                    font-size: 11px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                ActionButton {
+                    y: (parent.height - self.height) / 2;
+                    label: "DNS Settings";
+                    btn-height: 22px;
+                    font-size: 10px;
+                    clicked => { root.open-dns-settings(); }
+                }
+            }
+        }
+
+        // Connection Ledger Area
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.bg-root;
+
+            if !root.conn-geo-enabled : Text {
+                text: "Connection telemetry is disabled in Settings.";
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.conn-geo-enabled && root.rows.length == 0 : Text {
+                text: "No matching connections";
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+
+            if root.conn-geo-enabled && root.rows.length > 0 : ListView {
+                width: 100%;
+                height: 100%;
+
+                for row in root.rows : Rectangle {
+                    height: row.kind == 0 ? 36px : (row.kind == 3 ? 32px : (row.kind == 2 ? 30px : 48px));
+                    background: transparent;
+
+                    // KIND 3: LAN Section Divider
+                    if row.kind == 3 : Rectangle {
+                        x: 10px;
+                        y: 3px;
+                        width: parent.width - 20px;
+                        height: 26px;
+                        border-radius: 6px;
+                        background: Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+                            Text {
+                                text: row.title;
+                                color: Theme.text-secondary;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                            RotatingChevron {
+                                y: (parent.height - self.height) / 2;
+                                open: row.is-expanded;
+                                point-right-when-closed: true;
+                                stroke-color: Theme.text-secondary;
+                                size: 13px;
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-group(row.row-key); }
+                        }
+                    }
+
+                    // KIND 0: Group Header (App / Country)
+                    if row.kind == 0 : Rectangle {
+                        x: 10px;
+                        y: 3px;
+                        width: parent.width - 20px;
+                        height: 30px;
+                        border-radius: 6px;
+                        background: gta.has-hover ? Theme.bg-card-hover : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 8px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                if row.has-app-icon : Image {
+                                    source: row.app-icon;
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - 18px) / 2;
+                                }
+                                if row.has-flag : Image {
+                                    source: row.flag;
+                                    width: 18px;
+                                    height: 13px;
+                                    y: (parent.height - 13px) / 2;
+                                }
+                                Text {
+                                    text: row.title;
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                                if row.subtitle != "" : Text {
+                                    text: row.subtitle;
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: row.live-count + " live · " + row.ended-count + " ended";
+                                    color: row.live-count > 0 ? Theme.vpn-green : Theme.text-muted;
+                                    font-size: 10px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                                RotatingChevron {
+                                    y: (parent.height - self.height) / 2;
+                                    open: row.is-expanded;
+                                    point-right-when-closed: true;
+                                    stroke-color: Theme.text-secondary;
+                                    size: 13px;
+                                }
+                            }
+                        }
+
+                        gta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.toggle-group(row.row-key); }
+                        }
+                    }
+
+                    // KIND 1: Merged Endpoint Row
+                    if row.kind == 1 : Rectangle {
+                        x: 10px;
+                        y: 1px;
+                        width: parent.width - 20px;
+                        height: 45px;
+                        border-radius: 6px;
+                        background: rta.has-hover ? Theme.bg-card : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: row.is-expanded ? Theme.border-strong : Theme.border-subtle;
+
+                        rta := TouchArea {
+                            width: 100%;
+                            height: 100%;
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if row.socket-count > 1 {
+                                    root.toggle-expand-row(row.row-key);
+                                } else {
+                                    root.open-row-details(row.row-key);
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 9px;
+                            alignment: space-between;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    y: (parent.height - 6px) / 2;
+                                    border-radius: 3px;
+                                    background: row.is-live ? Theme.vpn-green : Theme.text-muted;
+                                }
+
+                                if row.has-flag : Image {
+                                    source: row.flag;
+                                    width: 18px;
+                                    height: 13px;
+                                    y: (parent.height - 13px) / 2;
+                                }
+
+                                if row.has-app-icon : Image {
+                                    source: row.app-icon;
+                                    width: 18px;
+                                    height: 18px;
+                                    y: (parent.height - 18px) / 2;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    spacing: 2px;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+                                        Text {
+                                            text: row.title;
+                                            color: Theme.text-primary;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            overflow: elide;
+                                            min-width: 0px;
+                                        }
+                                        if row.address != "" : Text {
+                                            text: row.address;
+                                            color: Theme.text-muted;
+                                            font-family: "DejaVu Sans Mono";
+                                            font-size: 10px;
+                                            overflow: elide;
+                                            min-width: 0px;
+                                            vertical-alignment: center;
+                                        }
+                                        if row.socket-count > 1 : Text {
+                                            text: "(" + row.socket-count + ")";
+                                            color: Theme.text-secondary;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                        if row.is-secure-dns : Text {
+                                            text: "DoH";
+                                            color: Theme.warn-amber;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: row.scope-label + (row.asn-label != "" ? " · " + row.asn-label : "");
+                                        color: Theme.text-muted;
+                                        font-size: 10px;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 9px;
+                                Text {
+                                    text: row.proto;
+                                    color: row.proto == "TCP" ? Theme.vpn-green : Theme.udp-blue;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row.ip-version == 6 ? "v6" : "v4";
+                                    color: Theme.text-muted;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    text: row.transfer;
+                                    color: Theme.text-secondary;
+                                    font-family: "DejaVu Sans Mono";
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                    width: 108px;
+                                    horizontal-alignment: right;
+                                }
+                                Text {
+                                    text: row.last-seen;
+                                    color: row.is-live ? Theme.vpn-green : Theme.text-muted;
+                                    font-size: 10px;
+                                    vertical-alignment: center;
+                                    width: 56px;
+                                    horizontal-alignment: right;
+                                }
+                                IconChipButton {
+                                    mat: Mat.info;
+                                    size: 22px;
+                                    icon-size: 16px;
+                                    borderless: true;
+                                    y: (parent.height - 22px) / 2;
+                                    clicked => { root.open-row-details(row.row-key); }
+                                }
+                                if row.socket-count > 1 : RotatingChevron {
+                                    y: (parent.height - self.height) / 2;
+                                    open: row.is-expanded;
+                                    point-right-when-closed: true;
+                                    size: 12px;
+                                    stroke-color: row.is-expanded ? Theme.text-primary : Theme.text-muted;
+                                }
+                            }
+                        }
+                    }
+
+                    // KIND 2: Inline Socket Subrow
+                    if row.kind == 2 : Rectangle {
+                        x: 26px;
+                        y: 1px;
+                        width: parent.width - 36px;
+                        height: 26px;
+                        border-radius: 5px;
+                        background: Theme.bg-input;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            spacing: 10px;
+                            alignment: space-between;
+                            Text {
+                                text: row.address;
+                                color: Theme.text-secondary;
+                                font-family: "DejaVu Sans Mono";
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: row.transfer + " · " + row.last-seen;
+                                color: Theme.text-muted;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.app-menu-open : TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.app-menu-open = false; }
+    }
+
+    if root.app-menu-open : Rectangle {
+        x: max(12px, parent.width - 350px);
+        y: 86px;
+        width: 220px;
+        height: min(260px, af_col.preferred-height + 8px);
+        background: Theme.bg-popup;
+        border-radius: 7px;
+        border-width: 1px;
+        border-color: Theme.border-strong;
+        Flickable {
+            width: 100%;
+            height: 100%;
+            content-height: af_col.preferred-height + 8px;
+            af_col := VerticalLayout {
+                width: parent.width;
+                padding: 4px;
+                spacing: 2px;
+                for opt[idx] in root.app-filter-options : Rectangle {
+                    height: 26px;
+                    border-radius: 5px;
+                    background: opt == root.app-filter-label
+                        ? Theme.bg-active
+                        : (afa.has-hover ? Theme.bg-card-hover : transparent);
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: opt;
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+                    }
+                    afa := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.app-menu-open = false;
+                            root.select-app-filter(idx);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

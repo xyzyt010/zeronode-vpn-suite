@@ -1,5 +1,5 @@
 use arc_swap::ArcSwap;
-use ipnet::Ipv4Net;
+use ipnet::{Ipv4Net, Ipv6Net};
 use iprange::IpRange;
 use maxminddb::{geoip2, Mmap, Reader};
 use serde::{Deserialize, Serialize};
@@ -148,12 +148,111 @@ impl GeoIpStack {
         })
     }
 
+    /// Portmaster-style anycast detection: reads the MaxMind
+    /// `traits.is_anycast` field when the installed MMDB carries it (their
+    /// `geoipv4/6.mmdb` do; DB-IP does not), then falls back to a bundled
+    /// table of well-known public anycast prefixes (DNS resolvers and
+    /// root/CDN infrastructure). Mirrors Portmaster's behaviour where an
+    /// anycast answer becomes country `"__"` and the UI shows `Anycast`.
+    pub fn lookup_anycast(&self, ip: IpAddr) -> bool {
+        let reader = self.country.load();
+        if let Ok(rec) = reader.lookup::<geoip2::City>(ip) {
+            if rec
+                .traits
+                .as_ref()
+                .and_then(|t| t.is_anycast)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        if let Ok(rec) = reader.lookup::<geoip2::Country>(ip) {
+            if rec
+                .traits
+                .as_ref()
+                .and_then(|t| t.is_anycast)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        is_known_anycast(ip)
+    }
+
     pub fn reload(&self) -> anyhow::Result<()> {
         let new_country = Reader::open_mmap(&self.country_path)?;
         let new_asn = Reader::open_mmap(&self.asn_path)?;
         self.country.store(Arc::new(new_country));
         self.asn.store(Arc::new(new_asn));
         Ok(())
+    }
+}
+
+/// Bundled anycast fallback (well-known public resolver + root
+/// infrastructure prefixes). Only used when the installed MMDB has no
+/// `traits.is_anycast` field — a MaxMind-compatible database with the
+/// trait (as Portmaster ships) takes precedence and covers CDN anycast.
+fn is_known_anycast(ip: IpAddr) -> bool {
+    use std::sync::OnceLock;
+    static V4: OnceLock<Vec<Ipv4Net>> = OnceLock::new();
+    static V6: OnceLock<Vec<Ipv6Net>> = OnceLock::new();
+    const V4_CIDRS: &[&str] = &[
+        // Cloudflare (1.1.1.1), Google (8.8.8.8/8.8.4.4), Quad9 (9.9.9.9),
+        // OpenDNS, Verisign, Yandex, AdGuard, ControlD, CleanBrowsing.
+        "1.0.0.0/24",
+        "1.1.1.0/24",
+        "8.8.4.0/24",
+        "8.8.8.0/24",
+        "9.9.9.0/24",
+        "64.6.64.0/24",
+        "64.6.65.0/24",
+        "76.76.2.0/24",
+        "76.76.19.0/24",
+        "77.88.8.1/32",
+        "77.88.8.8/32",
+        "94.140.14.14/32",
+        "94.140.14.15/32",
+        "94.140.15.15/32",
+        "94.140.15.16/32",
+        "149.112.112.0/24",
+        "156.154.70.1/32",
+        "156.154.71.1/32",
+        "185.228.168.9/32",
+        "185.228.168.10/32",
+        "185.228.168.11/32",
+        "185.228.169.9/32",
+        "185.228.169.10/32",
+        "185.228.169.11/32",
+        "208.67.220.0/24",
+        "208.67.222.0/24",
+    ];
+    const V6_CIDRS: &[&str] = &[
+        "2001:4860:4860::8844/128",
+        "2001:4860:4860::8888/128",
+        "2606:4700:4700::1001/128",
+        "2606:4700:4700::1111/128",
+        "2620:fe::9/128",
+        "2620:fe::fe/128",
+    ];
+    match ip {
+        IpAddr::V4(v4) => V4
+            .get_or_init(|| {
+                V4_CIDRS
+                    .iter()
+                    .filter_map(|c| c.parse::<Ipv4Net>().ok())
+                    .collect()
+            })
+            .iter()
+            .any(|net| net.contains(&v4)),
+        IpAddr::V6(v6) => V6
+            .get_or_init(|| {
+                V6_CIDRS
+                    .iter()
+                    .filter_map(|c| c.parse::<Ipv6Net>().ok())
+                    .collect()
+            })
+            .iter()
+            .any(|net| net.contains(&v6)),
     }
 }
 

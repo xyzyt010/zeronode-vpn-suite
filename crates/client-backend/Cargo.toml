@@ -1,0 +1,45 @@
+[package]
+name = "vpn-client-backend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared non-UI backend for ZeroNode VPN desktop clients"
+
+[dependencies]
+anyhow.workspace = true
+arc-swap = "1.9.2"
+chrono = "0.4.45"
+flate2 = "1.1.9"
+ipnet = "2.12.0"
+iprange = "0.6.7"
+maxminddb = "=0.24.0"
+reqwest = { version = "0.13.4", features = ["socks", "json"] }
+ring = "0.17.14"
+rusqlite = { version = "0.30.0", features = ["bundled"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = "1.0.150"
+tokio.workspace = true
+tracing.workspace = true
+vpn-suite-core = { path = "../core" }
+
+[target.'cfg(target_os = "android")'.dependencies]
+base64.workspace = true
+boringtun = "0.7.1"
+libc = "0.2.186"
+vpn-platform-android = { path = "../platform-android" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+vpn-platform-linux = { path = "../platform-linux" }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+vpn-platform-windows = { path = "../platform-windows" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+vpn-platform-macos = { path = "../platform-macos" }

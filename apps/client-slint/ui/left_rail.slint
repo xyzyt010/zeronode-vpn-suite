@@ -1,0 +1,1098 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Icons, ProtocolProfileItem } from "theme.slint";
+import { Mat, MatIcon } from "mat_icons.slint";
+import {
+    RotatingChevron, AnimatedToggle, ActionButton, IconChipButton,
+    FilterChip, DropdownButton, ErrorLine, DrawerSection, MinimalLineInput, MinimalTextArea,
+} from "widgets.slint";
+
+export component LeftRail inherits Rectangle {
+    // Session / active connection props
+    in property <bool> is-connected: false;
+    in property <bool> is-connecting: false;
+    in property <bool> is-disconnecting: false;
+    in property <bool> active-is-tor: false;
+    in property <string> active-proto-label: "Disconnected";
+    in property <string> active-endpoint: "";
+    in property <string> active-location: "";
+    in property <image> active-flag;
+    in property <bool> active-has-flag: false;
+    in property <string> active-isp: "";
+    in property <string> elapsed-text: "00:00:00";
+
+    // Your Real IP props
+    in property <string> local-ipv4: "";
+    in property <string> local-ipv6: "";
+    in property <string> local-location: "";
+    in property <string> local-isp: "";
+    in property <image> local-flag;
+    in property <bool> local-has-flag: false;
+    in property <string> local-updated-text: "";
+    in property <bool> local-ip-refreshing: false;
+
+    // Split tunneling props
+    in-out property <bool> split-enabled: false;
+    in-out property <string> split-mode: "only";
+    in property <int> split-selected-count: 0;
+    in property <string> split-summary: "No apps selected";
+
+    // VPN protocol props (0=Tor, 1=WireGuard, 2=OpenVPN, 3=Proxy, 4=Outline, 5=PPTP)
+    in-out property <int> selected-protocol-idx: 0;
+    in property <string> selected-protocol-name: "Tor";
+
+    // Tor specific props
+    in property <bool> tor-socks-up: false;
+    in property <int> tor-socks-port: 0;
+    in property <bool> tor-system-route-active: false;
+    in property <bool> tor-trans-active: false;
+    in property <bool> tor-netns-active: false;
+    in-out property <string> tor-exit-code: "";
+    in property <string> tor-exit-label: "Worldwide";
+    in property <image> tor-exit-flag;
+    in property <bool> tor-exit-has-flag: false;
+    in-out property <bool> tor-bridges-enabled: false;
+    in-out property <string> tor-bridge-kind: "snowflake";
+    in-out property <string> tor-obfs4-text: "";
+    in property <bool> tor-bridges-saved-hint: false;
+
+    // Protocol profile models
+    in property <[ProtocolProfileItem]> wg-profiles: [];
+    in property <[ProtocolProfileItem]> ovpn-profiles: [];
+    in property <[ProtocolProfileItem]> proxy-profiles: [];
+    in property <[ProtocolProfileItem]> outline-profiles: [];
+    in property <[ProtocolProfileItem]> pptp-profiles: [];
+
+    // Form inputs
+    in-out property <string> wg-paste-name: "";
+    in-out property <string> wg-paste-content: "";
+    in-out property <string> proxy-kind: "auto";
+    in-out property <string> proxy-input: "";
+    in-out property <string> proxy-name: "";
+    in-out property <string> proxy-user: "";
+    in-out property <string> proxy-pass: "";
+    in-out property <bool> proxy-system-wide: true;
+    in-out property <string> outline-key-input: "";
+    in-out property <string> outline-name-input: "";
+    in-out property <bool> outline-system-wide: true;
+    in-out property <string> pptp-name: "";
+    in-out property <string> pptp-host: "";
+    in-out property <string> pptp-user: "";
+    in-out property <string> pptp-pass: "";
+    in property <string> pptp-warning: "";
+
+    // Callbacks
+    callback refresh-local-ip();
+    callback copy-text(string);
+    callback set-split-enabled(bool);
+    callback set-split-mode(string);
+    callback open-split-picker();
+    callback select-protocol(int);
+    callback connect-protocol();
+    callback disconnect-vpn();
+    callback tor-enable-system-route();
+    callback tor-disable-system-route();
+    callback tor-select-exit-country(string);
+    callback tor-set-bridges-enabled(bool);
+    callback tor-set-bridge-kind(string);
+    callback tor-save-obfs4(string);
+    callback tor-open-bridges-bot();
+    callback tor-launch-brave();
+    callback tor-restart-brave();
+    callback import-wg-file();
+    callback save-wg-paste(string, string);
+    callback select-profile(string, int);
+    callback delete-profile(string, int);
+    callback import-ovpn-file();
+    callback set-proxy-kind(string);
+    callback add-proxy(string, string, string, string, string);
+    callback add-outline(string, string);
+    callback add-pptp(string, string, string, string);
+
+    // Drawer / dropdown state (drawers keep secondary complexity hidden until needed)
+    property <bool> vpn-drawer-open: true;
+    property <bool> split-drawer-open: false;
+    property <bool> proto-menu-open: false;
+    property <bool> tor-country-menu-open: false;
+    property <bool> tor-route-drawer-open: false;
+    property <bool> split-mode-menu-open: false;
+    property <bool> wg-add-open: false;
+    property <bool> proxy-add-open: false;
+    property <bool> outline-add-open: false;
+    property <bool> pptp-add-open: false;
+
+    property <color> active-accent: root.selected-protocol-idx == 0 ? Theme.tor-purple
+        : (root.selected-protocol-idx == 5 ? Theme.warn-amber : Theme.vpn-green);
+
+    width: 292px;
+    background: Theme.bg-surface;
+
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        height: 100%;
+        background: Theme.border-subtle;
+    }
+
+    ScrollView {
+        width: parent.width - 1px;
+        height: 100%;
+        content-width: self.width;
+
+        VerticalLayout {
+            padding: 10px;
+            spacing: 8px;
+            alignment: start;
+
+            // 1. Active Session Card (only rendered while connected/connecting — zero empty idle box)
+            if root.is-connected || root.is-connecting : Rectangle {
+                background: Theme.bg-card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: root.active-is-tor ? Theme.tor-purple.with-alpha(0.55)
+                    : (root.is-connected ? Theme.vpn-green.with-alpha(0.5) : Theme.warn-amber.with-alpha(0.5));
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 6px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Rectangle {
+                                width: 7px;
+                                height: 7px;
+                                y: (parent.height - 7px) / 2;
+                                border-radius: 4px;
+                                background: root.active-is-tor ? Theme.tor-purple
+                                    : (root.is-connected ? Theme.vpn-green : Theme.warn-amber);
+                            }
+                            Text {
+                                text: root.active-proto-label;
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.elapsed-text;
+                            color: Theme.text-secondary;
+                            font-family: "DejaVu Sans Mono";
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    if root.active-endpoint != "" || root.active-location != "" : HorizontalLayout {
+                        spacing: 7px;
+                        if root.active-has-flag : Image {
+                            source: root.active-flag;
+                            width: 18px;
+                            height: 13px;
+                            y: (parent.height - 13px) / 2;
+                        }
+                        VerticalLayout {
+                            spacing: 1px;
+                            horizontal-stretch: 1;
+                            if root.active-location != "" : Text {
+                                text: root.active-location;
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            if root.active-endpoint != "" : Text {
+                                text: root.active-endpoint + (root.active-isp != "" ? " · " + root.active-isp : "");
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+
+                    ActionButton {
+                        label: root.is-disconnecting ? "Disconnecting..." : (root.is-connecting ? "Cancel" : "Disconnect");
+                        btn-height: 26px;
+                        font-size: 12px;
+                        enabled: !root.is-disconnecting;
+                        clicked => { root.disconnect-vpn(); }
+                    }
+                }
+            }
+
+            // 2. Compact Public IP Strip (single crisp block — no duplicate placeholder strings)
+            Rectangle {
+                background: Theme.bg-card;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.border-subtle;
+
+                VerticalLayout {
+                    padding: 10px;
+                    spacing: 5px;
+
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            if root.local-has-flag : Image {
+                                source: root.local-flag;
+                                width: 20px;
+                                height: 15px;
+                                y: (parent.height - 15px) / 2;
+                            }
+                            VerticalLayout {
+                                spacing: 1px;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                Text {
+                                    text: root.local-ipv4 != "" ? root.local-ipv4 : "Checking IP…";
+                                    color: Theme.text-primary;
+                                    font-family: root.local-ipv4 != "" ? "DejaVu Sans Mono" : "Noto Sans";
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    overflow: elide;
+                                }
+                                if root.local-location != "" || root.local-updated-text != "" : Text {
+                                    text: (root.local-location != "" ? root.local-location : "")
+                                        + (root.local-isp != "" ? " · " + root.local-isp : "")
+                                        + (root.local-updated-text != "" ? " · " + root.local-updated-text : "");
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 2px;
+                            if root.local-ipv4 != "" : IconChipButton {
+                                mat: Mat.copy;
+                                size: 28px;
+                                icon-size: 15px;
+                                borderless: true;
+                                clicked => { root.copy-text(root.local-ipv4); }
+                            }
+                            IconChipButton {
+                                mat: Mat.refresh;
+                                size: 22px;
+                                icon-size: 16px;
+                                borderless: true;
+                                active: root.local-ip-refreshing;
+                                clicked => { root.refresh-local-ip(); }
+                            }
+                        }
+                    }
+
+                    if root.local-ipv6 != "" : HorizontalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.local-ipv6;
+                            color: Theme.text-muted;
+                            font-family: "DejaVu Sans Mono";
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        IconChipButton {
+                            mat: Mat.copy;
+                            size: 26px;
+                            icon-size: 17px;
+                            borderless: true;
+                            clicked => { root.copy-text(root.local-ipv6); }
+                        }
+                    }
+                }
+            }
+
+            // 3. Collapsible VPN Drawer (protocol selector + primary connect)
+            DrawerSection {
+                title: "VPN";
+                badge: root.is-connected ? "ON" : (root.is-connecting ? "..." : "OFF");
+                badge-color: root.is-connected || root.is-connecting
+                    ? (root.active-is-tor ? Theme.tor-purple-bright : Theme.vpn-green)
+                    : Theme.text-muted;
+                expanded <=> root.vpn-drawer-open;
+
+                DropdownButton {
+                    text: root.selected-protocol-name;
+                    open: root.proto-menu-open;
+                    clicked => { root.proto-menu-open = !root.proto-menu-open; }
+                }
+
+                if root.proto-menu-open : Rectangle {
+                    background: Theme.bg-input;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.border-strong;
+                    VerticalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for proto in [
+                            { idx: 0, name: "Tor", tag: "Onion", col: Theme.tor-purple },
+                            { idx: 1, name: "WireGuard", tag: ".conf", col: Theme.vpn-green },
+                            { idx: 2, name: "OpenVPN", tag: ".ovpn", col: Theme.vpn-green },
+                            { idx: 3, name: "Proxy", tag: "HTTP/SOCKS", col: Theme.vpn-green },
+                            { idx: 4, name: "Outline", tag: "ss://", col: Theme.vpn-green },
+                            { idx: 5, name: "PPTP", tag: "Legacy", col: Theme.warn-amber },
+                        ] : Rectangle {
+                            height: 27px;
+                            border-radius: 5px;
+                            background: root.selected-protocol-idx == proto.idx
+                                ? Theme.bg-active
+                                : (pta.has-hover ? Theme.bg-card-hover : transparent);
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                alignment: space-between;
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    Rectangle {
+                                        width: 6px;
+                                        height: 6px;
+                                        y: (parent.height - 6px) / 2;
+                                        border-radius: 3px;
+                                        background: proto.col;
+                                    }
+                                    Text {
+                                        text: proto.name;
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: root.selected-protocol-idx == proto.idx ? 700 : 500;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: proto.tag;
+                                    color: Theme.text-muted;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            pta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.proto-menu-open = false;
+                                    root.select-protocol(proto.idx);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- TOR PANEL (Purple CTA only; clean minimal controls) ----
+                if root.selected-protocol-idx == 0 : VerticalLayout {
+                    spacing: 8px;
+
+                    DropdownButton {
+                        text: root.tor-exit-label;
+                        flag: root.tor-exit-flag;
+                        has-flag: root.tor-exit-has-flag;
+                        open: root.tor-country-menu-open;
+                        clicked => { root.tor-country-menu-open = !root.tor-country-menu-open; }
+                    }
+
+                    if root.tor-country-menu-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        VerticalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            for ctry in [
+                                { code: "", name: "Worldwide" },
+                                { code: "nl", name: "Netherlands" },
+                                { code: "de", name: "Germany" },
+                                { code: "us", name: "United States" },
+                                { code: "ca", name: "Canada" },
+                                { code: "in", name: "India" },
+                                { code: "ir", name: "Iran" },
+                                { code: "pk", name: "Pakistan" },
+                            ] : Rectangle {
+                                height: 25px;
+                                border-radius: 4px;
+                                background: root.tor-exit-code == ctry.code
+                                    ? Theme.bg-active
+                                    : (tca.has-hover ? Theme.bg-card-hover : transparent);
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: ctry.name;
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                tca := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.tor-country-menu-open = false;
+                                        root.tor-select-exit-country(ctry.code);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Bridges toggle row — bridge sub-drawer stays hidden until ON
+                    HorizontalLayout {
+                        alignment: space-between;
+                        HorizontalLayout {
+                            spacing: 6px;
+                            Text {
+                                text: "Bridges";
+                                color: Theme.text-secondary;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            Text {
+                                text: root.tor-bridges-enabled ? "ON" : "OFF";
+                                color: root.tor-bridges-enabled ? Theme.tor-purple-bright : Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        AnimatedToggle {
+                            checked: root.tor-bridges-enabled;
+                            active-color: Theme.tor-purple;
+                            toggled(v) => {
+                                root.tor-bridges-enabled = v;
+                                root.tor-set-bridges-enabled(v);
+                            }
+                        }
+                    }
+
+                    // Collapsible Bridges Drawer (only visible when toggled ON)
+                    if root.tor-bridges-enabled : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 7px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 5px;
+                                FilterChip {
+                                    label: "Snowflake";
+                                    active: root.tor-bridge-kind != "obfs4";
+                                    show-dot: true;
+                                    dot-color: Theme.tor-purple;
+                                    clicked => { root.tor-set-bridge-kind("snowflake"); }
+                                }
+                                FilterChip {
+                                    label: "obfs4";
+                                    active: root.tor-bridge-kind == "obfs4";
+                                    show-dot: true;
+                                    dot-color: Theme.tor-purple;
+                                    clicked => { root.tor-set-bridge-kind("obfs4"); }
+                                }
+                            }
+                            if root.tor-bridge-kind == "obfs4" : VerticalLayout {
+                                spacing: 5px;
+                                MinimalTextArea {
+                                    text <=> root.tor-obfs4-text;
+                                    placeholder: "obfs4 bridge lines...";
+                                    height: 62px;
+                                    font-size: 12px;
+                                }
+                                HorizontalLayout {
+                                    spacing: 5px;
+                                    alignment: space-between;
+                                    ActionButton {
+                                        label: root.tor-bridges-saved-hint ? "Saved" : "Save";
+                                        btn-height: 24px;
+                                        font-size: 12px;
+                                        clicked => { root.tor-save-obfs4(root.tor-obfs4-text); }
+                                    }
+                                    ActionButton {
+                                        label: "@GetBridgesBot";
+                                        mat: Mat.open_in_new;
+                                        has-icon: true;
+                                        btn-height: 24px;
+                                        font-size: 12px;
+                                        clicked => { root.tor-open-bridges-bot(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ActionButton {
+                        label: root.active-is-tor ? "Disconnect" : "Connect";
+                        accent: Theme.tor-purple;
+                        filled: !root.active-is-tor;
+                        dark-text-on-fill: false;
+                        btn-height: 31px;
+                        clicked => {
+                            if root.active-is-tor { root.disconnect-vpn(); } else { root.connect-protocol(); }
+                        }
+                    }
+
+                    // Tor Runtime Drawer (only appears when Tor SOCKS/tunnel is running)
+                    if root.tor-socks-up : DrawerSection {
+                        title: "Tor route";
+                        badge: root.tor-netns-active ? "NETNS"
+                            : (root.tor-trans-active ? "TRANS"
+                            : (root.tor-system-route-active ? "TUN" : "SOCKS"));
+                        badge-color: root.tor-system-route-active || root.tor-trans-active || root.tor-netns-active
+                            ? Theme.vpn-green : Theme.text-secondary;
+                        expanded <=> root.tor-route-drawer-open;
+                        card-surface: false;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "127.0.0.1:" + root.tor-socks-port;
+                                color: Theme.text-secondary;
+                                font-family: "DejaVu Sans Mono";
+                                font-size: 12px;
+                                vertical-alignment: center;
+                            }
+                            IconChipButton {
+                                mat: Mat.copy;
+                                size: 26px;
+                                icon-size: 17px;
+                                borderless: true;
+                                clicked => { root.copy-text("127.0.0.1:" + root.tor-socks-port); }
+                            }
+                        }
+
+                        if !root.tor-system-route-active && !root.tor-trans-active && !root.tor-netns-active : ActionButton {
+                            label: "Enable System Route";
+                            btn-height: 25px;
+                            font-size: 12px;
+                            clicked => { root.tor-enable-system-route(); }
+                        }
+                        if root.tor-system-route-active : ActionButton {
+                            label: "Disable System Route";
+                            btn-height: 25px;
+                            font-size: 12px;
+                            clicked => { root.tor-disable-system-route(); }
+                        }
+                        if root.tor-netns-active : HorizontalLayout {
+                            spacing: 5px;
+                            ActionButton {
+                                label: "Launch Brave";
+                                mat: Mat.open_in_new;
+                                has-icon: true;
+                                btn-height: 25px;
+                                font-size: 12px;
+                                horizontal-stretch: 1;
+                                clicked => { root.tor-launch-brave(); }
+                            }
+                            ActionButton {
+                                label: "Restart";
+                                btn-height: 25px;
+                                font-size: 12px;
+                                clicked => { root.tor-restart-brave(); }
+                            }
+                        }
+                    }
+                }
+
+                // ---- WIREGUARD PANEL ----
+                if root.selected-protocol-idx == 1 : VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        spacing: 5px;
+                        ActionButton {
+                            label: "Import";
+                            mat: Mat.upload;
+                            has-icon: true;
+                            btn-height: 26px;
+                            font-size: 12px;
+                            horizontal-stretch: 1;
+                            clicked => { root.import-wg-file(); }
+                        }
+                        ActionButton {
+                            label: root.wg-add-open ? "Close" : "Paste";
+                            btn-height: 26px;
+                            font-size: 12px;
+                            clicked => { root.wg-add-open = !root.wg-add-open; }
+                        }
+                    }
+                    if root.wg-add-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 7px;
+                            spacing: 5px;
+                            MinimalLineInput { text <=> root.wg-paste-name; placeholder: "Name (optional)"; font-size: 12px; input-height: 27px; }
+                            MinimalTextArea { text <=> root.wg-paste-content; placeholder: "[Interface] ..."; height: 68px; font-size: 12px; }
+                            ActionButton {
+                                label: "Save";
+                                accent: Theme.vpn-green;
+                                filled: true;
+                                btn-height: 25px;
+                                font-size: 12px;
+                                clicked => {
+                                    root.save-wg-paste(root.wg-paste-name, root.wg-paste-content);
+                                    root.wg-add-open = false;
+                                }
+                            }
+                        }
+                    }
+                    if root.wg-profiles.length == 0 : Text {
+                        text: "No profiles";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                    for item in root.wg-profiles : Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.vpn-green.with-alpha(0.6) : Theme.border-subtle;
+                        background: item.selected ? Theme.bg-active : Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            TouchArea {
+                                horizontal-stretch: 1;
+                                mouse-cursor: pointer;
+                                clicked => { root.select-profile("wg", item.id); }
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    if item.has-flag : Image { source: item.flag; width: 18px; height: 13px; y: (parent.height - 13px) / 2; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        Text { text: item.name; color: Theme.text-primary; font-size: 12px; font-weight: item.selected ? 700 : 500; overflow: elide; }
+                                        Text { text: item.subtitle; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                    }
+                                }
+                            }
+                            IconChipButton {
+                                mat: Mat.delete; size: 28px; icon-size: 18px; borderless: true;
+                                hover-tint: Theme.live-red; y: (parent.height - 28px) / 2;
+                                clicked => { root.delete-profile("wg", item.id); }
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Connect";
+                        accent: Theme.vpn-green;
+                        filled: true;
+                        enabled: root.wg-profiles.length > 0;
+                        btn-height: 30px;
+                        clicked => { root.connect-protocol(); }
+                    }
+                }
+
+                // ---- OPENVPN PANEL ----
+                if root.selected-protocol-idx == 2 : VerticalLayout {
+                    spacing: 7px;
+                    ActionButton {
+                        label: "Import .ovpn";
+                        mat: Mat.upload;
+                        has-icon: true;
+                        btn-height: 26px;
+                        font-size: 12px;
+                        clicked => { root.import-ovpn-file(); }
+                    }
+                    if root.ovpn-profiles.length == 0 : Text {
+                        text: "No profiles";
+                        color: Theme.text-muted;
+                        font-size: 12px;
+                    }
+                    for item in root.ovpn-profiles : Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.vpn-green.with-alpha(0.6) : Theme.border-subtle;
+                        background: item.selected ? Theme.bg-active : Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 4px;
+                            spacing: 6px;
+                            TouchArea {
+                                horizontal-stretch: 1;
+                                mouse-cursor: pointer;
+                                clicked => { root.select-profile("ovpn", item.id); }
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    if item.has-flag : Image { source: item.flag; width: 18px; height: 13px; y: (parent.height - 13px) / 2; }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 1;
+                                        HorizontalLayout {
+                                            spacing: 5px;
+                                            Text { text: item.name; color: Theme.text-primary; font-size: 12px; font-weight: item.selected ? 700 : 500; overflow: elide; horizontal-stretch: 1; }
+                                            if item.badge != "" : Text { text: item.badge; color: Theme.warn-amber; font-size: 9px; font-weight: 700; }
+                                        }
+                                        Text { text: item.subtitle; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                    }
+                                }
+                            }
+                            IconChipButton {
+                                mat: Mat.delete; size: 28px; icon-size: 18px; borderless: true;
+                                hover-tint: Theme.live-red; y: (parent.height - 28px) / 2;
+                                clicked => { root.delete-profile("ovpn", item.id); }
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Connect";
+                        accent: Theme.vpn-green;
+                        filled: true;
+                        enabled: root.ovpn-profiles.length > 0;
+                        btn-height: 30px;
+                        clicked => { root.connect-protocol(); }
+                    }
+                }
+
+                // ---- PROXY PANEL ----
+                if root.selected-protocol-idx == 3 : VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "System route"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+                        AnimatedToggle { checked: root.proxy-system-wide; toggled(v) => { root.proxy-system-wide = v; } }
+                    }
+                    ActionButton {
+                        label: root.proxy-add-open ? "Close" : "+ Add proxy";
+                        btn-height: 26px;
+                        font-size: 12px;
+                        clicked => { root.proxy-add-open = !root.proxy-add-open; }
+                    }
+                    if root.proxy-add-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 7px;
+                            spacing: 5px;
+                            HorizontalLayout {
+                                spacing: 3px;
+                                for pk in [
+                                    { k: "auto", lbl: "Auto" },
+                                    { k: "socks5", lbl: "S5" },
+                                    { k: "https", lbl: "HTTPS" },
+                                    { k: "http", lbl: "HTTP" },
+                                    { k: "socks4", lbl: "S4" },
+                                ] : FilterChip {
+                                    label: pk.lbl;
+                                    active: root.proxy-kind == pk.k;
+                                    clicked => {
+                                        root.proxy-kind = pk.k;
+                                        root.set-proxy-kind(pk.k);
+                                    }
+                                }
+                            }
+                            MinimalLineInput { text <=> root.proxy-input; placeholder: "host:port or socks5://..."; font-size: 12px; input-height: 27px; }
+                            MinimalLineInput { text <=> root.proxy-name; placeholder: "Label (optional)"; font-size: 12px; input-height: 27px; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                MinimalLineInput { text <=> root.proxy-user; placeholder: "User"; font-size: 12px; input-height: 27px; }
+                                MinimalLineInput { text <=> root.proxy-pass; placeholder: "Pass"; font-size: 12px; input-height: 27px; is-password: true; }
+                            }
+                            ActionButton {
+                                label: "Save";
+                                accent: Theme.vpn-green;
+                                filled: true;
+                                btn-height: 25px;
+                                font-size: 12px;
+                                clicked => {
+                                    root.add-proxy(root.proxy-kind, root.proxy-input, root.proxy-name, root.proxy-user, root.proxy-pass);
+                                    root.proxy-add-open = false;
+                                }
+                            }
+                        }
+                    }
+                    for item in root.proxy-profiles : Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.vpn-green.with-alpha(0.6) : Theme.border-subtle;
+                        background: item.selected ? Theme.bg-active : Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 4px; spacing: 6px;
+                            TouchArea {
+                                horizontal-stretch: 1; mouse-cursor: pointer;
+                                clicked => { root.select-profile("proxy", item.id); }
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    if item.has-flag : Image { source: item.flag; width: 18px; height: 13px; y: (parent.height - 13px) / 2; }
+                                    VerticalLayout {
+                                        alignment: center; horizontal-stretch: 1;
+                                        Text { text: item.name; color: Theme.text-primary; font-size: 12px; overflow: elide; }
+                                        Text { text: item.badge + " · " + item.subtitle; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                    }
+                                }
+                            }
+                            IconChipButton {
+                                mat: Mat.delete; size: 28px; icon-size: 18px; borderless: true;
+                                hover-tint: Theme.live-red; y: (parent.height - 28px) / 2;
+                                clicked => { root.delete-profile("proxy", item.id); }
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Connect";
+                        accent: Theme.vpn-green;
+                        filled: true;
+                        enabled: root.proxy-profiles.length > 0;
+                        btn-height: 30px;
+                        clicked => { root.connect-protocol(); }
+                    }
+                }
+
+                // ---- OUTLINE PANEL ----
+                if root.selected-protocol-idx == 4 : VerticalLayout {
+                    spacing: 7px;
+                    HorizontalLayout {
+                        alignment: space-between;
+                        Text { text: "System route"; color: Theme.text-secondary; font-size: 12px; vertical-alignment: center; }
+                        AnimatedToggle { checked: root.outline-system-wide; toggled(v) => { root.outline-system-wide = v; } }
+                    }
+                    ActionButton {
+                        label: root.outline-add-open ? "Close" : "+ Add ss:// key";
+                        btn-height: 26px;
+                        font-size: 12px;
+                        clicked => { root.outline-add-open = !root.outline-add-open; }
+                    }
+                    if root.outline-add-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 7px; spacing: 5px;
+                            MinimalLineInput { text <=> root.outline-name-input; placeholder: "Label (optional)"; font-size: 12px; input-height: 27px; }
+                            MinimalLineInput { text <=> root.outline-key-input; placeholder: "ss://..."; font-size: 12px; input-height: 27px; }
+                            ActionButton {
+                                label: "Save";
+                                accent: Theme.vpn-green;
+                                filled: true;
+                                btn-height: 25px;
+                                font-size: 12px;
+                                clicked => {
+                                    root.add-outline(root.outline-name-input, root.outline-key-input);
+                                    root.outline-add-open = false;
+                                }
+                            }
+                        }
+                    }
+                    for item in root.outline-profiles : Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.vpn-green.with-alpha(0.6) : Theme.border-subtle;
+                        background: item.selected ? Theme.bg-active : Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 4px; spacing: 6px;
+                            TouchArea {
+                                horizontal-stretch: 1; mouse-cursor: pointer;
+                                clicked => { root.select-profile("outline", item.id); }
+                                HorizontalLayout {
+                                    spacing: 7px;
+                                    if item.has-flag : Image { source: item.flag; width: 18px; height: 13px; y: (parent.height - 13px) / 2; }
+                                    VerticalLayout {
+                                        alignment: center; horizontal-stretch: 1;
+                                        Text { text: item.name; color: Theme.text-primary; font-size: 12px; overflow: elide; }
+                                        Text { text: item.subtitle; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                    }
+                                }
+                            }
+                            IconChipButton {
+                                mat: Mat.delete; size: 28px; icon-size: 18px; borderless: true;
+                                hover-tint: Theme.live-red; y: (parent.height - 28px) / 2;
+                                clicked => { root.delete-profile("outline", item.id); }
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Connect";
+                        accent: Theme.vpn-green;
+                        filled: true;
+                        enabled: root.outline-profiles.length > 0;
+                        btn-height: 30px;
+                        clicked => { root.connect-protocol(); }
+                    }
+                }
+
+                // ---- PPTP PANEL ----
+                if root.selected-protocol-idx == 5 : VerticalLayout {
+                    spacing: 7px;
+                    ErrorLine { message: root.pptp-warning; tint: Theme.warn-amber; }
+                    ActionButton {
+                        label: root.pptp-add-open ? "Close" : "+ Add endpoint";
+                        btn-height: 26px;
+                        font-size: 12px;
+                        clicked => { root.pptp-add-open = !root.pptp-add-open; }
+                    }
+                    if root.pptp-add-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-subtle;
+                        VerticalLayout {
+                            padding: 7px; spacing: 5px;
+                            MinimalLineInput { text <=> root.pptp-name; placeholder: "Name"; font-size: 12px; input-height: 27px; }
+                            MinimalLineInput { text <=> root.pptp-host; placeholder: "Host / IP"; font-size: 12px; input-height: 27px; }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                MinimalLineInput { text <=> root.pptp-user; placeholder: "User"; font-size: 12px; input-height: 27px; }
+                                MinimalLineInput { text <=> root.pptp-pass; placeholder: "Pass"; font-size: 12px; input-height: 27px; is-password: true; }
+                            }
+                            ActionButton {
+                                label: "Save";
+                                accent: Theme.warn-amber;
+                                filled: true;
+                                btn-height: 25px;
+                                font-size: 12px;
+                                clicked => {
+                                    root.add-pptp(root.pptp-name, root.pptp-host, root.pptp-user, root.pptp-pass);
+                                    root.pptp-add-open = false;
+                                }
+                            }
+                        }
+                    }
+                    for item in root.pptp-profiles : Rectangle {
+                        height: 40px;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: item.selected ? Theme.warn-amber.with-alpha(0.6) : Theme.border-subtle;
+                        background: item.selected ? Theme.bg-active : Theme.bg-input;
+                        HorizontalLayout {
+                            padding-left: 8px; padding-right: 4px; spacing: 6px;
+                            TouchArea {
+                                horizontal-stretch: 1; mouse-cursor: pointer;
+                                clicked => { root.select-profile("pptp", item.id); }
+                                VerticalLayout {
+                                    alignment: center; horizontal-stretch: 1;
+                                    Text { text: item.name; color: Theme.text-primary; font-size: 12px; overflow: elide; }
+                                    Text { text: item.subtitle; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                                }
+                            }
+                            IconChipButton {
+                                mat: Mat.delete; size: 28px; icon-size: 18px; borderless: true;
+                                hover-tint: Theme.live-red; y: (parent.height - 28px) / 2;
+                                clicked => { root.delete-profile("pptp", item.id); }
+                            }
+                        }
+                    }
+                    ActionButton {
+                        label: "Connect";
+                        accent: Theme.warn-amber;
+                        filled: true;
+                        enabled: root.pptp-profiles.length > 0;
+                        btn-height: 30px;
+                        clicked => { root.connect-protocol(); }
+                    }
+                }
+            }
+
+            // 4. Collapsible App Isolation Drawer (hides mode/picker complexity when disabled/closed)
+            DrawerSection {
+                title: "App isolation";
+                badge: root.split-enabled ? (root.split-selected-count + " apps") : "OFF";
+                badge-color: root.split-enabled ? Theme.vpn-green : Theme.text-muted;
+                expanded <=> root.split-drawer-open;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    Text {
+                        text: root.split-enabled ? "Split routing active" : "All apps use VPN";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    AnimatedToggle {
+                        checked: root.split-enabled;
+                        active-color: Theme.vpn-green;
+                        toggled(v) => {
+                            root.split-enabled = v;
+                            root.set-split-enabled(v);
+                        }
+                    }
+                }
+
+                // Hide mode + picker controls cleanly unless App Isolation is enabled
+                if root.split-enabled : VerticalLayout {
+                    spacing: 7px;
+
+                    DropdownButton {
+                        text: root.split-mode == "except" ? "Except selected" : "Only selected";
+                        open: root.split-mode-menu-open;
+                        clicked => { root.split-mode-menu-open = !root.split-mode-menu-open; }
+                    }
+
+                    if root.split-mode-menu-open : Rectangle {
+                        background: Theme.bg-input;
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: Theme.border-strong;
+                        VerticalLayout {
+                            padding: 3px;
+                            spacing: 2px;
+                            for opt in [
+                                { mode: "only", label: "Only selected" },
+                                { mode: "except", label: "Except selected" },
+                            ] : Rectangle {
+                                height: 25px;
+                                border-radius: 4px;
+                                background: root.split-mode == opt.mode ? Theme.bg-active
+                                    : (sma.has-hover ? Theme.bg-card-hover : transparent);
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    Text {
+                                        text: opt.label;
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        overflow: elide;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                sma := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.split-mode = opt.mode;
+                                        root.split-mode-menu-open = false;
+                                        root.set-split-mode(opt.mode);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: space-between;
+                        Text {
+                            text: root.split-summary;
+                            color: root.split-selected-count == 0 ? Theme.warn-amber : Theme.text-secondary;
+                            font-size: 12px;
+                            overflow: elide;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        ActionButton {
+                            label: "Select (" + root.split-selected-count + ")";
+                            btn-height: 25px;
+                            font-size: 12px;
+                            clicked => { root.open-split-picker(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

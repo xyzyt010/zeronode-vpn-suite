@@ -1,0 +1,189 @@
+export struct ProtocolProfileItem {
+    id: int,
+    name: string,
+    subtitle: string,
+    flag: image,
+    has-flag: bool,
+    location: string,
+    badge: string,
+    fail-count: int,
+    selected: bool,
+}
+
+export struct ServerOptionItem {
+    server-id: string,
+    name: string,
+    subtitle: string,
+    country-code: string,
+    flag: image,
+    has-flag: bool,
+    online: bool,
+    has-password: bool,
+    is-active: bool,
+    cooldown: string,
+}
+
+export struct SplitAppItem {
+    exe: string,
+    friendly: string,
+    icon: image,
+    has-icon: bool,
+    pid-count: int,
+    selected: bool,
+    is-browser: bool,
+}
+
+export struct LiveRowItem {
+    kind: int,
+    row-key: string,
+    title: string,
+    subtitle: string,
+    address: string,
+    country: string,
+    flag: image,
+    has-flag: bool,
+    app-icon: image,
+    has-app-icon: bool,
+    app-name: string,
+    proto: string,
+    ip-version: int,
+    scope-label: string,
+    scope-kind: int,
+    transfer: string,
+    last-seen: string,
+    socket-count: int,
+    live-count: int,
+    ended-count: int,
+    is-live: bool,
+    is-expanded: bool,
+    is-secure-dns: bool,
+    secure-dns-provider: string,
+    asn-label: string,
+}
+
+export struct MapPinBadgeItem {
+    dot-idx: int,
+    x: length,
+    y: length,
+    text: string,
+    selected: bool,
+}
+
+export struct MapBeaconLabelItem {
+    x: length,
+    y: length,
+    text: string,
+    kind: int,
+}
+
+export struct MapCountryLabelItem {
+    x: length,
+    y: length,
+    name: string,
+}
+
+export struct InterfaceItem {
+    ipv4: string,
+    ipv6: string,
+    summary: string,
+}
+
+export struct IpSelectItem {
+    ip: string,
+    selected: bool,
+}
+
+export struct PinConnDetailItem {
+    app-name: string,
+    domain: string,
+    remote-ip: string,
+    port: int,
+    proto: string,
+    transfer: string,
+    last-seen: string,
+    is-live: bool,
+    is-secure-dns: bool,
+    scope-label: string,
+    asn: string,
+}
+
+export global Theme {
+    // Monochrome dark-grey foundation (#1c1c1c) + neutral shades of grey + crisp white text
+    in-out property <color> bg-root: #1c1c1c;
+    in-out property <color> bg-surface: #222222;
+    in-out property <color> bg-header: #202020;
+    in-out property <color> bg-card: #262626;
+    in-out property <color> bg-card-hover: #2f2f2f;
+    in-out property <color> bg-active: #363636;
+    in-out property <color> bg-input: #151515;
+    in-out property <color> bg-popup: #242424;
+
+    in-out property <color> border-subtle: #303030;
+    in-out property <color> border-strong: #464646;
+
+    in-out property <color> text-primary: #ffffff;
+    in-out property <color> text-secondary: #b4b4b4;
+    in-out property <color> text-muted: #787878;
+
+    // Restrained semantic accents (used strictly for live status & protocol clarity)
+    in-out property <color> vpn-green: #00ff7f;
+    in-out property <color> vpn-green-dim: #1c3326;
+    in-out property <color> tor-purple: #a855f7;
+    in-out property <color> tor-purple-bright: #c084fc;
+    in-out property <color> tor-purple-dim: #2e1f3d;
+    in-out property <color> warn-amber: #ffb43c;
+    in-out property <color> warn-amber-dim: #362814;
+    in-out property <color> live-red: #ff5252;
+    in-out property <color> live-red-dim: #3a1b1b;
+    in-out property <color> info-cyan: #60a5fa;
+    in-out property <color> lan-teal: #3cbea8;
+    in-out property <color> udp-blue: #78b4ff;
+    in-out property <color> anycast-violet: #b284ff;
+    in-out property <color> map-label: #b4b4b4;
+    in-out property <color> accent: #e5e5e5;
+    in-out property <color> on-accent: #141414;
+}
+
+export struct SwatchItem {
+    hex: string,
+    col: color,
+}
+
+export struct TorFlowNode {
+    label: string,
+    frac: float,
+    threshold: float,
+}
+
+export global Icons {
+    out property <image> shield-lock: @image-url("icons/shield_lock.svg");
+    out property <image> globe: @image-url("icons/globe.svg");
+    out property <image> hub: @image-url("icons/hub.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> chevron-down: @image-url("icons/chevron_down.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> add: @image-url("icons/add.svg");
+    out property <image> remove: @image-url("icons/remove.svg");
+    out property <image> my-location: @image-url("icons/my_location.svg");
+    out property <image> layers: @image-url("icons/layers.svg");
+    out property <image> squircle-exclaim: @image-url("icons/squircle_exclaim.svg");
+    out property <image> info: @image-url("icons/info.svg");
+    out property <image> lock: @image-url("icons/lock.svg");
+    out property <image> key: @image-url("icons/key.svg");
+    out property <image> upload-file: @image-url("icons/upload_file.svg");
+    out property <image> delete: @image-url("icons/delete.svg");
+    out property <image> search: @image-url("icons/search.svg");
+    out property <image> close: @image-url("icons/close.svg");
+    out property <image> copy: @image-url("icons/copy.svg");
+    out property <image> apps: @image-url("icons/apps.svg");
+    out property <image> dns: @image-url("icons/dns.svg");
+    out property <image> server-host: @image-url("icons/server_host.svg");
+    out property <image> database: @image-url("icons/database.svg");
+    out property <image> radar: @image-url("icons/radar.svg");
+    out property <image> warning: @image-url("icons/warning.svg");
+    out property <image> panel-left: @image-url("icons/panel_left.svg");
+    out property <image> check: @image-url("icons/check.svg");
+    out property <image> open-in-new: @image-url("icons/open_in_new.svg");
+    out property <image> filter-list: @image-url("icons/filter_list.svg");
+    out property <image> ethernet: @image-url("icons/ethernet.svg");
+}
