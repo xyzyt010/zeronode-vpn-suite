@@ -34,11 +34,10 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/windows-x64/bin | Out-Null
-          Copy-Item -LiteralPath target/release/vpn-client.exe -Destination dist/windows-x64/bin/vpn-client.exe -Force
           Copy-Item -LiteralPath target/release/vpn-client.exe -Destination dist/windows-x64/bin/zeronode-vpn-client-x86_64.exe -Force
           Get-ChildItem dist/windows-x64/bin
           (Get-FileHash dist/windows-x64/bin/zeronode-vpn-client-x86_64.exe -Algorithm SHA256).Hash `
-            + "  zeronode-vpn-client-x86_64.exe" | Out-File dist/windows-x64/bin/SHA256SUMS -Encoding ascii
+            + "  zeronode-vpn-client-x86_64.exe" | Out-File dist/windows-x64/bin/SHA256SUMS-x64 -Encoding ascii
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
@@ -72,7 +71,6 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist/windows-arm64/bin | Out-Null
-          Copy-Item -LiteralPath target/aarch64-pc-windows-msvc/release/vpn-client.exe -Destination dist/windows-arm64/bin/vpn-client.exe -Force
           Copy-Item -LiteralPath target/aarch64-pc-windows-msvc/release/vpn-client.exe -Destination dist/windows-arm64/bin/zeronode-vpn-client-arm64.exe -Force
           Get-ChildItem dist/windows-arm64/bin
           (Get-FileHash dist/windows-arm64/bin/zeronode-vpn-client-arm64.exe -Algorithm SHA256).Hash `
@@ -152,8 +150,8 @@ jobs:
           if (-not $w64) { $w64 = (Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | Select-Object -First 1).FullName }
           $warm = (Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
 
-          Stage-InstallerPayload "x64" "dist/dl-x64/bin/vpn-client.exe" $w64
-          Stage-InstallerPayload "arm64" "dist/dl-arm64/bin/vpn-client.exe" $warm
+          Stage-InstallerPayload "x64" "dist/dl-x64/bin/zeronode-vpn-client-x86_64.exe" $w64
+          Stage-InstallerPayload "arm64" "dist/dl-arm64/bin/zeronode-vpn-client-arm64.exe" $warm
 
           $iscc = @(
             "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
@@ -168,7 +166,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC arm64 failed with exit $LASTEXITCODE" }
 
           Get-ChildItem dist/installers
-          Get-FileHash dist/installers/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Out-File dist/installers/SHA256SUMS -Encoding ascii
+          Get-FileHash dist/installers/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Out-File dist/installers/SHA256SUMS-installers -Encoding ascii
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
