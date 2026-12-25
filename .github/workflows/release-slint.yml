@@ -1,0 +1,91 @@
+name: release-slint
+
+# ZeroNode Slint desktop frontend — Linux x86_64 + arm64
+# Builds: portable tar.gz, .deb, .rpm, .AppImage (desktop-integrated)
+# Publishes to the GitHub Release on version tags (v*).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            deb_arch: amd64
+            runner: ubuntu-22.04
+            appimage_tool: appimagetool-x86_64.AppImage
+          - arch: aarch64
+            deb_arch: arm64
+            runner: ubuntu-22.04-arm
+            appimage_tool: appimagetool-aarch64.AppImage
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev curl ca-certificates file patchelf zstd \
+            libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libegl1-mesa-dev \
+            libfontconfig1-dev libfreetype-dev libudev-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-randr0-dev \
+            libxcb-icccm4-dev libxcb-keysyms1-dev libxcb-shm0-dev libxcb1-dev \
+            libxrandr-dev libxcursor-dev libxi-dev libx11-xcb-dev \
+            libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
+            dpkg-dev rpm
+
+      - name: Resolve version
+        id: ver
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          else
+            V="$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+      - name: Build Slint client
+        run: cargo build --release -p vpn-client-slint
+
+      - name: Package tarball, deb, rpm and AppImage
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+          APPIMAGE_TOOL: ${{ matrix.appimage_tool }}
+        run: bash tools/packaging/package-slint.sh
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: slint-${{ matrix.arch }}
+          if-no-files-found: error
+          path: dist/slint/*
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: slint-*
+          path: ./artifacts
+          merge-multiple: true
+      - name: Publish GitHub Release (Slint desktop)
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/**/*
+          generate_release_notes: true
+          fail_on_unmatched_files: false

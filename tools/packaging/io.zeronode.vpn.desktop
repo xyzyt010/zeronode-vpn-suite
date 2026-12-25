@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ZeroNode VPN
+Comment=ZeroNode VPN native Rust/Slint desktop client
+Exec=vpn-client-slint
+Icon=io.zeronode.vpn
+Terminal=false
+Categories=Network;Security;
+StartupNotify=true
+StartupWMClass=vpn-client-slint

@@ -3007,6 +3007,7 @@ impl App for VpnClientApp {
                                     VpnProtocol::WireGuard => VpnUiProtocol::WireGuard,
                                     VpnProtocol::Pptp => VpnUiProtocol::Pptp,
                                     VpnProtocol::Outline => VpnUiProtocol::Outline,
+                                    VpnProtocol::Proxy => VpnUiProtocol::Proxy,
                                 }
                             };
                             if active_ui == self.selected_vpn_protocol {
@@ -6265,7 +6266,7 @@ impl BackendState {
             self.read_local_server_selection().unwrap_or_default();
 
         self.event_tx.send(ClientEvent::Snapshot(ClientSnapshot {
-            servers,
+            servers: std::sync::Arc::new(servers),
             active_connection: self.active_connection.clone(),
             notice: self.notice.clone(),
             last_refresh_unix: unix_now(),
@@ -6290,6 +6291,7 @@ impl BackendState {
             op_progress_kind: self.op_progress_kind.clone(),
             globe_pan_token: self.globe_pan_token,
             ipdb_installed_bytes: self.ipdb_size,
+            ..Default::default()
         }))?;
         Ok(())
     }

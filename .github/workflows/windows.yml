@@ -10,8 +10,6 @@ on:
         required: false
         default: ""
 
-# Same GUI code as Linux (apps/client/src/app.rs is cross-platform), so all
-# sidebar / isolation / scrollbar fixes ship in the Windows exes too.
 jobs:
   build-windows-x64:
     runs-on: windows-latest
@@ -30,30 +28,21 @@ jobs:
       - name: Stage artifacts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/windows/bin | Out-Null
-          Copy-Item -LiteralPath target/release/vpn-client.exe -Destination dist/windows/bin/zeronode-vpn-client-x86_64.exe -Force
-          if (Test-Path target/release/vpn-server.exe) {
-            Copy-Item -LiteralPath target/release/vpn-server.exe -Destination dist/windows/bin/zeronode-vpn-server-x86_64.exe -Force
-          }
-          Get-ChildItem dist/windows/bin
-          (Get-FileHash dist/windows/bin/zeronode-vpn-client-x86_64.exe -Algorithm SHA256).Hash `
-            + "  zeronode-vpn-client-x86_64.exe" | Out-File dist/windows/bin/SHA256SUMS -Encoding ascii
+          New-Item -ItemType Directory -Force -Path dist/windows-x64/bin | Out-Null
+          Copy-Item -LiteralPath target/release/vpn-client.exe -Destination dist/windows-x64/bin/vpn-client.exe -Force
+          Copy-Item -LiteralPath target/release/vpn-client.exe -Destination dist/windows-x64/bin/zeronode-vpn-client-x86_64.exe -Force
+          Get-ChildItem dist/windows-x64/bin
+          (Get-FileHash dist/windows-x64/bin/zeronode-vpn-client-x86_64.exe -Algorithm SHA256).Hash `
+            + "  zeronode-vpn-client-x86_64.exe" | Out-File dist/windows-x64/bin/SHA256SUMS -Encoding ascii
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           if-no-files-found: error
-          path: |
-            dist/windows/bin/zeronode-vpn-client-x86_64.exe
-            dist/windows/bin/zeronode-vpn-server-x86_64.exe
-            dist/windows/bin/SHA256SUMS
+          path: dist/windows-x64/
 
   build-windows-arm64:
-    # Best-effort: keeps the release green even if the ARM runner or a
-    # native dependency is unavailable. Tor's expert bundle is x86_64-only,
-    # so the ARM64 GUI runs Tor under Windows x64 emulation.
-    continue-on-error: true
     runs-on: windows-11-arm
     steps:
       - uses: actions/checkout@v4
@@ -72,24 +61,117 @@ jobs:
       - name: Stage artifacts
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist/windows/bin-arm64 | Out-Null
-          Copy-Item -LiteralPath target/aarch64-pc-windows-msvc/release/vpn-client.exe -Destination dist/windows/bin-arm64/zeronode-vpn-client-arm64.exe -Force
-          Get-ChildItem dist/windows/bin-arm64
-          (Get-FileHash dist/windows/bin-arm64/zeronode-vpn-client-arm64.exe -Algorithm SHA256).Hash `
-            + "  zeronode-vpn-client-arm64.exe" | Out-File dist/windows/bin-arm64/SHA256SUMS-arm64 -Encoding ascii
+          New-Item -ItemType Directory -Force -Path dist/windows-arm64/bin | Out-Null
+          Copy-Item -LiteralPath target/aarch64-pc-windows-msvc/release/vpn-client.exe -Destination dist/windows-arm64/bin/vpn-client.exe -Force
+          Copy-Item -LiteralPath target/aarch64-pc-windows-msvc/release/vpn-client.exe -Destination dist/windows-arm64/bin/zeronode-vpn-client-arm64.exe -Force
+          Get-ChildItem dist/windows-arm64/bin
+          (Get-FileHash dist/windows-arm64/bin/zeronode-vpn-client-arm64.exe -Algorithm SHA256).Hash `
+            + "  zeronode-vpn-client-arm64.exe" | Out-File dist/windows-arm64/bin/SHA256SUMS-arm64 -Encoding ascii
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: windows-arm64
-          if-no-files-found: warn
-          path: |
-            dist/windows/bin-arm64/zeronode-vpn-client-arm64.exe
-            dist/windows/bin-arm64/SHA256SUMS-arm64
+          if-no-files-found: error
+          path: dist/windows-arm64/
+
+  package-windows-installers:
+    needs: [build-windows-x64, build-windows-arm64]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download x64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/dl-x64
+
+      - name: Download arm64 build
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-arm64
+          path: dist/dl-arm64
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Download Wintun (amd64 + arm64 drivers)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.wintun.net/builds/wintun-0.10.1.zip" -OutFile dist/wintun.zip
+          Expand-Archive -Path dist/wintun.zip -DestinationPath dist/wintun -Force
+          Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | ForEach-Object { $_.FullName }
+
+      - name: Stage installer payloads and build Setup EXEs (x64 + arm64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ver = "${{ github.event.inputs.version }}"
+          if ([string]::IsNullOrWhiteSpace($ver)) {
+            if ("${{ github.ref }}" -like "refs/tags/v*") { $ver = "${{ github.ref_name }}".Substring(1) }
+            else { $ver = ((Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value) }
+          }
+          Write-Host "Version: $ver"
+
+          function New-Icon([string]$pngPath, [string]$outIco) {
+            $pngBytes = [System.IO.File]::ReadAllBytes($pngPath)
+            $ico = [System.Collections.Generic.List[byte]]::new()
+            $ico.Add(0); $ico.Add(0); $ico.Add(1); $ico.Add(0); $ico.Add(1); $ico.Add(0)
+            $ico.Add(0); $ico.Add(0); $ico.Add(0); $ico.Add(0); $ico.Add(1); $ico.Add(0); $ico.Add(32); $ico.Add(0)
+            $ico.AddRange([System.BitConverter]::GetBytes([uint32]$pngBytes.Length))
+            $ico.AddRange([System.BitConverter]::GetBytes([uint32]22))
+            $ico.AddRange($pngBytes)
+            [System.IO.File]::WriteAllBytes($outIco, $ico.ToArray())
+          }
+
+          function Stage-InstallerPayload([string]$arch, [string]$exe, [string]$wintunDll) {
+            $stage = "dist/win-installer-$arch"
+            Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path "$stage/bin/assets/tor" | Out-Null
+            Copy-Item -LiteralPath $exe -Destination "$stage/bin/vpn-client.exe" -Force
+            Copy-Item -Path "apps/client/assets/tor/*" -Destination "$stage/bin/assets/tor/" -Recurse -Force
+            if (Test-Path $wintunDll) { Copy-Item -LiteralPath $wintunDll -Destination "$stage/bin/wintun.dll" -Force }
+            New-Icon "assets/icon.png" "$stage/icon.ico"
+            if (Test-Path "README.md") { Copy-Item -LiteralPath "README.md" -Destination "$stage/README.md" -Force }
+            Get-ChildItem -Recurse $stage | Select-Object FullName
+          }
+
+          $w64 = (Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | Where-Object { $_.FullName -match 'amd64' } | Select-Object -First 1).FullName
+          if (-not $w64) { $w64 = (Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | Select-Object -First 1).FullName }
+          $warm = (Get-ChildItem -Recurse dist/wintun -Filter wintun.dll | Where-Object { $_.FullName -match 'arm64' } | Select-Object -First 1).FullName
+
+          Stage-InstallerPayload "x64" "dist/dl-x64/bin/vpn-client.exe" $w64
+          Stage-InstallerPayload "arm64" "dist/dl-arm64/bin/vpn-client.exe" $warm
+
+          $iscc = @(
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe not found" }
+
+          & $iscc "/DMyAppVersion=$ver" "/DArch=x64" "/DStageDir=..\dist\win-installer-x64" "tools\installer-client-ci.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC x64 failed with exit $LASTEXITCODE" }
+          & $iscc "/DMyAppVersion=$ver" "/DArch=arm64" "/DStageDir=..\dist\win-installer-arm64" "tools\installer-client-ci.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC arm64 failed with exit $LASTEXITCODE" }
+
+          New-Item -ItemType Directory -Force -Path dist/installers | Out-Null
+          Copy-Item -Path "dist/installers/*.exe" -Destination "dist/installers/" -Force
+          Get-ChildItem dist/installers
+          Get-FileHash dist/installers/*.exe -Algorithm SHA256 | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Out-File dist/installers/SHA256SUMS -Encoding ascii
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-installers
+          if-no-files-found: error
+          path: dist/installers/
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows-x64, build-windows-arm64]
+    needs: [build-windows-x64, build-windows-arm64, package-windows-installers]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -97,12 +179,15 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: windows-x64
-          path: ./artifacts-windows
+          path: ./artifacts-windows/x64
       - uses: actions/download-artifact@v4
-        continue-on-error: true
         with:
           name: windows-arm64
-          path: ./artifacts-windows
+          path: ./artifacts-windows/arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installers
+          path: ./artifacts-windows/installers
       - name: Publish GitHub Release (Windows)
         uses: softprops/action-gh-release@v2
         with:
